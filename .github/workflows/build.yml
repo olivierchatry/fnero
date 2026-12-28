@@ -39,6 +39,13 @@ jobs:
             libxkbcommon-dev libwayland-dev libdecor-0-dev libegl1-mesa-dev \
             libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev
 
+      # Visual Studio's headers reject the image's older standalone LLVM; its bundled Clang always matches them.
+      - name: Use Visual Studio's Clang
+        if: runner.os == 'Windows'
+        run: |
+          vs=$("C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -property installationPath | tr -d '\r')
+          echo "$vs\VC\Tools\Llvm\x64\bin" >> "$GITHUB_PATH"
+
       # Each -D only matters on its own system: run on macOS 13.3+, and no VC++ redistributable on Windows.
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
