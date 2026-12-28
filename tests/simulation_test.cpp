@@ -288,6 +288,51 @@ TEST_CASE("matches the TS engine through a long Mute City I Grand Prix") {
   CHECK(s.player->rank == 6);
 }
 
+// Each hazard destroys a racing machine; after the finish line the autopilot must survive it, or the
+// result screen turns a win into a crash.
+TEST_CASE("nothing destroys the player after the finish line") {
+  for (const bool finished : {false, true}) {
+    CAPTURE(finished);
+    // A rival, with the power bar almost empty.
+    RaceSession hit = createRaceSession(rom(), 0, 0, GameMode::practice, Difficulty::standard);
+    hit.player->finished = finished;
+    hit.player->energy = 1;
+    hit.racers[1].x = hit.player->x;
+    hit.racers[1].y = hit.player->y + 12;
+    CHECK(has(resolveCarCollisionsForTest(hit), RaceEventType::car_bump));
+    CHECK(hit.player->exploded == !finished);
+
+    // A mine on Red Canyon I.
+    RaceSession mine = createRaceSession(rom(), 7, 0, GameMode::practice, Difficulty::standard, 50, false);
+    const auto minePt = findTileOfSurface(*mine.track, SurfaceType::mine);
+    REQUIRE(minePt.has_value());
+    mine.player->finished = finished;
+    mine.player->energy = 1;
+    mine.player->x = minePt->x;
+    mine.player->y = minePt->y;
+    std::vector<RaceEvent> events;
+    stepPlayerPhysics(*mine.player, IDLE, rom(), *mine.track, mine.detonatedMines, events, 1.0 / 50);
+    CHECK(has(events, RaceEventType::mine_explode));
+    CHECK(mine.player->exploded == !finished);
+
+    // A jump that comes down short: the finished machine lands and keeps rolling.
+    RaceSession fall = createRaceSession(rom(), 6, 3, GameMode::practice, Difficulty::standard, 50, false);
+    const auto voidPt = findTileOfSurface(*fall.track, SurfaceType::void_);
+    REQUIRE(voidPt.has_value());
+    RacerState& p = *fall.player;
+    p.finished = finished;
+    p.x = voidPt->x;
+    p.y = voidPt->y;
+    p.speed = 0x180;
+    p.airborne = true;
+    p.z = 0.5;
+    p.vz = -0x120;
+    stepPlayerPhysics(p, IDLE, rom(), *fall.track, fall.detonatedMines, events, 1.0 / 50);
+    CHECK(p.exploded == !finished);
+    CHECK(p.airborne == !finished);
+  }
+}
+
 TEST_CASE("supports L/R shoulder crab-strafe and prevents guardrail wall tunneling at top speed") {
   RaceSession s = createRaceSession(rom(), 0, 0, GameMode::practice, Difficulty::standard, 60, false);
   s.player->x = s.track->startX;

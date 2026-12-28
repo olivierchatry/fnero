@@ -479,7 +479,7 @@ void stepPlayerPhysics(RacerState& racer, const PlayerInput& input, const FZeroR
       // $9CA1 singles out the two boundary tiles on a full jump.
       if (sample.tileId >= 0xd0 || (!racer.lowHop && (sample.tileId == 0x69 || sample.tileId == 0xa5))) {
         triggerExplosion(racer, true, events);
-        return;
+        if (racer.exploded) return;
       }
 
       // Check landing impact ($00:9CBF): if falling fast without pulling up, bounce & lose speed!
@@ -569,7 +569,8 @@ void stepPlayerPhysics(RacerState& racer, const PlayerInput& input, const FZeroR
 }
 
 void triggerExplosion(RacerState& racer, bool fellOut, std::vector<RaceEvent>& events) {
-  if (racer.exploded) return;
+  // The result stands once the race is over, whatever the autopilot runs into.
+  if (racer.exploded || racer.finished) return;
   racer.exploded = true;
   racer.fellOut = fellOut;
   racer.explodeTimer = 0;
