@@ -124,6 +124,7 @@ void stepPlayerPhysics(RacerState& racer, const PlayerInput& input, const FZeroR
                        DetonatedMines& detonatedMines, std::vector<RaceEvent>& events, double dtSeconds,
                        PlayerCourse& course) {
   const MachinePhysics& machine = rom.machines[racer.machineIndex];
+  racer.pushX = racer.pushY = 0;
 
   // Handle exploding / destroyed machine
   if (racer.exploded) {
@@ -521,8 +522,10 @@ void stepPlayerPhysics(RacerState& racer, const PlayerInput& input, const FZeroR
     // $96B7 scales the signed table entries into 16.16 displacements.
     // The final rotate of the Y sign word carries into the X addition.
     const int32_t pullY = rom.magnetVecY[magIdx];
-    vx += (rom.magnetVecX[magIdx] * 8 + int32_t(pullY < 0)) / 65536.0;
-    vy += pullY * 8 / 65536.0;
+    racer.pushX = (rom.magnetVecX[magIdx] * 8 + int32_t(pullY < 0)) / 65536.0;
+    racer.pushY = pullY * 8 / 65536.0;
+    vx += racer.pushX;
+    vy += racer.pushY;
   }
 
   // Axis velocity clamp ±9.0 px/frame unless boosting or airborne ($00:96F0)

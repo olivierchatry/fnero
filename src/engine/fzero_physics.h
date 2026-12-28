@@ -84,6 +84,7 @@ struct RacerState {
   double vz = 0;  // vertical velocity in $0BB0 fixed-point units (256 = 1 px/frame)
   double vx = 0;  // world px/frame
   double vy = 0;  // world px/frame
+  double pushX = 0, pushY = 0;  // C++ only (render): the magnet or wind part of vx, vy in this tick
 
   // F-Zero 16-bit angle units (0..0xBFFF, 0x0000=North(-Y), 0x3000=East(+X))
   double heading = 0;

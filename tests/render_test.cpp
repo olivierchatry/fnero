@@ -105,6 +105,40 @@ TEST_CASE("moves smoothly at N ticks on an M Hz screen without feeding back into
   }
 }
 
+// The wind tiles of Death Wind are stripes: the cartridge pushes 2 px on one tick and nothing on the next.
+TEST_CASE("the wind drifts the machine on screen instead of shaking it") {
+  const FZeroRomData& rom = renderRom();
+  for (const int hz : {50, 60}) {
+    CAPTURE(hz);
+    RaceSession s = createRaceSession(rom, 3, 0, GameMode::practice, Difficulty::standard, hz, false);
+    while (!s.raceStarted) stepRaceSession(s, {});
+    RacerState& p = *s.player;
+    p.y = 575;  // upwind edge of the opening straight, which runs east
+    p.speed = 0x880;
+    PlayerInput gas{};
+    gas.gas = true;
+    RacePoses poses(s.racers);
+    double real = 0, shown = 0, lag = 0;  // sideways speed changes, px per tick
+    double lastY = p.y, lastV = 0, lastShownY = p.y, lastShownV = 0;
+    for (int tick = 0; tick < 70; tick++) {
+      poses.beforeTick();
+      stepRaceSession(s, gas);
+      REQUIRE(p.wallContact == 0);
+      const double y = poses.sample(p.id, 1).y;
+      real += std::abs(p.y - lastY - lastV);
+      shown += std::abs(y - lastShownY - lastShownV);
+      lastV = p.y - lastY, lastY = p.y;
+      lastShownV = y - lastShownY, lastShownY = y;
+      lag = std::max(lag, std::abs(y - p.y));
+    }
+    CHECK(p.y > 620);     // it still blows the machine across the road
+    CHECK(real > 40);     // 2 px on, 2 px off
+    CHECK(shown < real / 5);
+    CHECK(lag < 5);       // a quarter of the hull
+    CHECK(std::abs(poses.sample(p.id, 1).x - p.x) < 0.1);  // nothing along the road
+  }
+}
+
 TEST_CASE("turns across north by the short arc and skips interpolation across teleports") {
   const FZeroRomData& rom = renderRom();
   RaceSession s = createRaceSession(rom, 0, 0, GameMode::practice, Difficulty::standard, 50, false);

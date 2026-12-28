@@ -1,6 +1,7 @@
 #pragma once
 // Port of src/render/racePoses.ts. Pure logic (no GPU).
 #include <cstdint>
+#include <glm/vec2.hpp>
 #include <span>
 #include <vector>
 
@@ -51,8 +52,14 @@ class RacePoses {
   RacePoseFrame frame(const FZeroRomData& rom, double alpha);
 
  private:
+  // C++ only: the push on the player, smoothed, and how far the drawn machine is off the real one, px.
+  struct Push {
+    glm::dvec2 smooth{0.0}, offset{0.0};
+  };
+  Push nextPush(const RacerState& player) const;
   void interpolate(int32_t index, double alpha, HullPose& out, double& outSpeed);
 
+  Push push;
   std::vector<RacerState>& racers;
   std::vector<HullPose> previous, display;
   std::vector<double> previousSpeed, displaySpeed;

@@ -77,7 +77,6 @@ class FZeroVoxelScene {
   gfx::Lights lights_;  // hemisphere, sun, the nearest floodlights
   gfx::ShadowMap shadow_;
   FogFluid fog_;
-  glm::dvec2 windTarget_{0.0};
   std::vector<FogShip> fogShips_;
   std::vector<FogBlast> blasts_;
   std::array<VolumeLight, MAX_VOLUME_LIGHTS> volumeLights_;

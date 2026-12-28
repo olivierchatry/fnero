@@ -123,12 +123,8 @@ void FZeroVoxelScene::loadRaceSession(RaceSession& session) {
   particles_.clear();
   fog_.reset();
   fog_.setGround(*session.track, env);
-  if (session.track->meta.hasWind) {
-    const double windRad = fzeroAngleToRadians(session.track->startAngle) + PI / 2;
-    fog_.wind = glm::dvec2(std::sin(windRad), -std::cos(windRad)) * 34.0;
-  } else {
-    fog_.wind = glm::dvec2(3, 1.5);
-  }
+  // Death Wind pushes south on every straight, whichever way the road runs.
+  fog_.wind = session.track->meta.hasWind ? glm::dvec2(0, 34) : glm::dvec2(3, 1.5);
   camInitialized_ = false;
   camShake_ = 0;
 
@@ -255,6 +251,8 @@ void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEv
   const RacePoseFrame poses = poses_->frame(*session.rom, alpha);
   const RacePose playerPose = poses[size_t(player.id)];
   const bool emit = session.frameCount != lastParticleFrame_;
+  // One wind streak per two ticks, however the ticks fall on the rendered frames.
+  const bool streak = session.frameCount / 2 != lastParticleFrame_ / 2;
   lastParticleFrame_ = session.frameCount;
   fogShips_.clear();
   for (const RacerState& r : session.racers) {
@@ -341,27 +339,18 @@ void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEv
                         {player.vx * perSec, player.vy * perSec});
   }
 
-  // 3. Death Wind atmospheric lateral voxel wind streaks around player!
-  if (emit && session.track->meta.hasWind && !player.exploded && session.frameCount % 2 == 0) {
+  // 3. Death Wind voxel wind streaks around the player, along the push
+  if (streak && session.track->meta.hasWind && !player.exploded) {
     const double px = playerPose.x * WORLD_SCALE;
     const double pz = playerPose.y * WORLD_SCALE;
-    const double windRad = fzeroAngleToRadians(player.trackTangentAngle) + PI / 2;
-    const double wxDir = std::sin(windRad);
-    const double wzDir = -std::cos(windRad);
     const double r1 = random01(random_), r2 = random01(random_), r3 = random01(random_);  // argument order
-    particles_.spawn(px + (r1 - 0.5) * 70, 1.5 + r2 * 14, pz + (r3 - 0.5) * 70, wxDir * 45, -1.5, wzDir * 45, 0xccf8ff,
+    particles_.spawn(px + (r1 - 0.5) * 70, 1.5 + r2 * 14, pz + (r3 - 0.5) * 70, 0, -1.5, 45, 0xccf8ff,
                      0.38, 0.55, 0);
   }
 
   // 4. Update Particles & Dynamic Shadow Light following player
   particles_.update(dtSec);
 
-  // Death Wind: the fog rides the same gale as the wind streaks (across the track tangent).
-  if (session.track->meta.hasWind) {
-    const double windRad = fzeroAngleToRadians(player.trackTangentAngle) + PI / 2;
-    windTarget_ = glm::dvec2(std::sin(windRad), -std::cos(windRad)) * 34.0;
-    fog_.wind += (windTarget_ - fog_.wind) * (1 - std::exp(-dtSec * 2.5));
-  }
   {
     // Most of the box lies ahead, where the camera looks.
     const double look = camInitialized_ ? camYaw_ : -fzeroAngleToRadians(playerPose.heading);

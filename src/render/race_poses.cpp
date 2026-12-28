@@ -36,6 +36,7 @@ void RacePoses::beforeTick() {
   for (size_t i = 0; i < racers.size(); i++) {
     interpolate(int32_t(i), 1, previous[i], previousSpeed[i]);
     serials[i] = racers[i].spawnSerial;
+    if (racers[i].isPlayer) push = nextPush(racers[i]);
   }
 }
 
@@ -65,10 +66,20 @@ RacePoseFrame RacePoses::frame(const FZeroRomData& rom, double alpha) {
   return {display, displaySpeed};
 }
 
+// Wind and magnet tiles are stripes two tiles wide. The cartridge samples one tile per tick, so at
+// racing speed it moves the machine 2 px, then 0, several times a second, and the camera with it. Draw
+// the average push. The offset this leaves fades out, so the hull stays where the collisions are.
+RacePoses::Push RacePoses::nextPush(const RacerState& player) const {
+  const glm::dvec2 now(player.pushX, player.pushY);
+  const glm::dvec2 smooth = push.smooth + (now - push.smooth) * 0.1;
+  return {smooth, (push.offset + smooth - now) * 0.9};
+}
+
 void RacePoses::interpolate(int32_t index, double alpha, HullPose& out, double& outSpeed) {
   const RacerState& next = racers[index];
   const HullPose& prev = previous[index];
-  double dx = next.x - prev.x, dy = next.y - prev.y;
+  const glm::dvec2 offset = next.isPlayer ? nextPush(next).offset : glm::dvec2(0.0);
+  double dx = next.x + offset.x - prev.x, dy = next.y + offset.y - prev.y;
   // Menu fly-throughs and world-coordinate wraps must never sweep across the map.
   if (serials[index] != next.spawnSerial || std::abs(dx) > 128 || std::abs(dy) > 128) {
     alpha = 1;
