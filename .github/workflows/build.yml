@@ -3,6 +3,7 @@ name: Build
 on:
   push:
     branches: [main]
+    tags: ['v*']  # also publishes a release
   pull_request:
   workflow_dispatch:
 
@@ -18,7 +19,7 @@ jobs:
       matrix:
         include:
           - { name: macos-arm64, os: macos-latest }
-          - { name: linux-x64, os: ubuntu-latest }
+          - { name: linux-x64, os: ubuntu-24.04 }  # not latest: its newer glibc locks out older systems
           - { name: windows-x64, os: windows-latest, exe: .exe }
     defaults:
       run:
@@ -65,10 +66,39 @@ jobs:
           mkdir fnero
           cp build/fnero${{ matrix.exe }} build/fnero_export_vox${{ matrix.exe }} assets/fonts/*-OFL.txt fnero/
           cp third_party/spc/COPYING.LESSER fnero/spc-LGPL-2.1.txt
-          tar czf fnero-${{ matrix.name }}.tar.gz fnero
+          cp build/_deps/imgui-src/LICENSE.txt fnero/ImGui-MIT.txt
+          cp build/_deps/glm-src/copying.txt fnero/glm-MIT.txt
+          cmake -E tar cf fnero-${{ matrix.name }}.zip --format=zip fnero
 
       - uses: actions/upload-artifact@v7
         with:
           name: fnero-${{ matrix.name }}
-          path: fnero-${{ matrix.name }}.tar.gz
+          path: fnero-${{ matrix.name }}.zip
           if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+
+      - name: Publish the release
+        run: gh release create "$GITHUB_REF_NAME" *.zip --verify-tag --title "fnero $GITHUB_REF_NAME" --notes "$NOTES"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NOTES: |
+            Download the zip for your system and unzip it.
+
+            **You need your own F-Zero cartridge file (ROM).** It is not included. The European version is the one the game is tested with. Drop the file onto the game window or use **Load ROM** in the menu. To skip that step next time, save it as `rom/F-Zero (Europe).sfc` next to the game.
+
+            - **Windows** (x64): run `fnero.exe`. If SmartScreen stops it, choose *More info*, then *Run anyway*.
+            - **macOS** (Apple silicon, 13.3 or later): the game is not signed by Apple, so macOS blocks it at first. In Terminal, run `xattr -dr com.apple.quarantine fnero` in the folder you unzipped it to, then `fnero/fnero`.
+            - **Linux** (x64, Ubuntu 24.04 or as recent): run `fnero/fnero`.
+
+            Windows and Linux need a graphics driver with Vulkan support.

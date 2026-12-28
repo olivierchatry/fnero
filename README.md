@@ -8,7 +8,7 @@ All 15 tracks (Knight, Queen, and King Leagues), Mode 7 tilemaps, 8×8 tile grap
 
 ## Quick Start
 
-You need CMake 3.25+, Ninja and Clang. The first configure downloads SDL3, Dear ImGui, glm and the shader compilers. On Linux, install the packages listed in [build.yml](.github/workflows/build.yml) first.
+Ready-made builds for Windows, macOS and Linux are on the [releases page](../../releases). To build it yourself, you need CMake 3.25+, Ninja and Clang. The first configure downloads SDL3, Dear ImGui, glm and the shader compilers. On Linux, install the packages listed in [build.yml](.github/workflows/build.yml) first.
 
 ```bash
 cmake -S . -B build -G Ninja
@@ -26,7 +26,7 @@ The European ROM defaults to **50 Hz PAL**. The menu also offers 60 Hz, which ru
 
 - `ctest --test-dir build --output-on-failure` runs the parser, physics, AI, audio and rendering tests. They need the European ROM.
 - `build/fnero_export_vox [--fine] [rom] [output-folder]` writes the four ships as editable MagicaVoxel files, to `exports/vox/` by default. Rerunning replaces those files. `--fine` exports the double-resolution hulls drawn in the game.
-- [GitHub Actions](.github/workflows/build.yml) builds macOS (Apple silicon), Linux and Windows on every push to `main` and every pull request, and attaches the binaries to the run. The ROM is not in the repository, so only the tests that do without it run there.
+- [GitHub Actions](.github/workflows/build.yml) builds macOS (Apple silicon), Linux and Windows on every push to `main` and every pull request, and attaches the binaries to the run. Pushing a tag that starts with `v` also publishes them as a release. The ROM is not in the repository, so only the tests that do without it run there.
 
 ## Layout
 
