@@ -1,0 +1,25 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// One Jacobi iteration of the pressure that keeps the air from piling up. The outermost cells are open.
+#include "fog_common.glsl"
+
+COMP_TEX(0) sampler3D tPressure;
+COMP_TEX(1) sampler3D tDiv;  // divergence, solid neighbours
+layout(r32f) COMP_RW(0, 2) uniform writeonly image3D dst;
+
+void main() {
+  ivec3 i = cellIndex();
+  if (any(equal(i, ivec3(0))) || any(equal(i, CELLS - 1))) {
+    imageStore(dst, i, vec4(0.0));
+    return;
+  }
+  vec2 d = texelFetch(tDiv, i, 0).rg;
+  int walls = int(d.g);
+  float own = texelFetch(tPressure, i, 0).r, sum = -uCell * uCell * d.r;
+  for (int a = 0; a < 3; a++) {
+    ivec3 e = ivec3(a == 0, a == 1, a == 2);
+    sum += (walls & (1 << (2 * a))) != 0 ? own : texelFetch(tPressure, i - e, 0).r;
+    sum += (walls & (2 << (2 * a))) != 0 ? own : texelFetch(tPressure, i + e, 0).r;
+  }
+  imageStore(dst, i, vec4(sum / 6.0));
+}

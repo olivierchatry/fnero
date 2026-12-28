@@ -1,0 +1,74 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Moves the air. Each cell looks back along the flow to where its air was one step ago and brings along
+// its speed, its fog and how far it has drifted since it was calm. The march (volume_march.frag) looks
+// up the billows of the fog at that calm place, so they stretch and roll up in full detail however
+// coarse the cells are.
+#include "fog_common.glsl"
+
+COMP_TEX(0) sampler3D tFlow;
+COMP_TEX(1) sampler3D tCarried;
+COMP_TEX(2) sampler3D tAir;   // last step: xyz units moved since calm, a ground fog
+COMP_TEX(3) sampler3D tWake;  // last step: r wing vapour, g exhaust heat, ba where on the wing it was born, times r
+layout(rgba16f) COMP_RW(0, 4) uniform writeonly image3D outVel;
+layout(rgba16f) COMP_RW(1, 4) uniform writeonly image3D outAir;
+layout(rgba16f) COMP_RW(2, 4) uniform writeonly image3D outWake;
+
+vec3 flow(vec3 cell) { return textureLod(tFlow, cell / vec3(CELLS), 0.0).xyz; }
+
+void main() {
+  ivec3 i = cellIndex();
+  vec3 p = cellWorld(i), here = vec3(i) + 0.5, from = here;
+
+  // Air that a wing has only just passed has not turned for a whole step yet.
+  float since = 1.0, age;
+  vec2 at;
+  bool near[MAX_SHIPS];
+  for (int k = 0; k < int(uCounts.x); k++) {
+    vec3 to = p - uShips[k].pos.xyz;
+    near[k] = dot(to, to) < 100.0;
+    if (near[k] && swept(uShips[k], WING, p, at, age)) since = min(since, age);
+  }
+  // Two midpoint steps: one straight look back would fling the air out of a vortex.
+  float h = 0.5 * uDt * since / uCell;
+  for (int n = 0; n < 2; n++) from -= h * flow(from - 0.5 * h * flow(from));
+
+  vec3 old = from + vec3(uShift);
+  bool known = all(greaterThan(old, vec3(0.0))) && all(lessThan(old, vec3(CELLS)));
+  vec3 uvw = old / vec3(CELLS);
+  float calm = ambientFog(p.xz);
+  vec4 air = known ? textureLod(tAir, uvw, 0.0) : vec4(0.0, 0.0, 0.0, calm);
+  vec4 wake = known ? textureLod(tWake, uvw, 0.0) : vec4(0.0);
+  air.xyz = (air.xyz + (here - from) * uCell) * exp(-uDt * 0.35);
+  air.a = mix(air.a, calm, 1.0 - exp(-uDt * 0.25)) * exp(-uDt * 0.4 * length(air.xyz));  // stirred fog mixes with clear air
+  wake *= exp(-uDt * vec4(4.0, 2.5, 4.0, 4.0));
+
+  // What the ships leave in the air.
+  for (int k = 0; k < int(uCounts.x); k++) {
+    if (!near[k]) continue;
+    Ship s = uShips[k];
+    if (swept(s, 0.0, p, at, age)) {
+      vec2 o = at / vec2(2.3, 0.9);
+      air.a *= 1.0 - 0.85 * exp(-pow2(dot(o, o)));
+    }
+    if (swept(s, WING, p, at, age)) {
+      // Vapour, and where on the wing it was born: the march draws it as a thin sheet from there.
+      vec3 back = (from - here) * uCell;
+      at += vec2(dot(back, s.right.xyz), dot(back, cross(s.right.xyz, s.forward.xyz)));
+      vec2 born = vec2(abs(at.x), at.y) - TIP;
+      float window = (1.0 - smoothstep(1.0, 2.2, born.x)) * (1.0 - smoothstep(1.0, 2.0, abs(born.y)));
+      wake.rba = mix(wake.rba, (at.x > 0.0 ? s.right.w : s.forward.w) * vec3(1.0, born), window);
+    }
+    if (swept(s, TAIL, p, at, age)) {
+      vec2 o = (at - vec2(0.0, 0.2)) / vec2(1.6, 0.6);
+      wake.g = min(wake.g + exp(-dot(o, o)) * s.step.w, 3.0);
+    }
+  }
+  for (int k = 0; k < int(uCounts.y); k++) {
+    vec3 d = (p - uBlasts[k].pos.xyz) / uBlasts[k].pos.w;
+    wake.g = min(wake.g + exp(-dot(d, d)) * uBlasts[k].force.y, 3.0);
+  }
+  imageStore(outVel, i, vec4(textureLod(tCarried, from / vec3(CELLS), 0.0).xyz, 0.0));
+  imageStore(outAir, i, air);
+  imageStore(outWake, i, wake);
+}

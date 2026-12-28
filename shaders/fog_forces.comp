@@ -1,0 +1,70 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Everything that pushes the air: ships, explosions, its own weight, and walls. Output: xyz velocity,
+// a 1 in solid ground and buildings (xyz is then the velocity of the wall in the drifting air).
+#include "fog_common.glsl"
+
+COMP_TEX(0) sampler3D tVel;    // last step
+COMP_TEX(1) sampler3D tCurl;
+COMP_TEX(2) sampler3D tAir;    // last step
+COMP_TEX(3) sampler3D tWake;   // last step
+COMP_TEX(4) sampler2D tGround; // top of the solid at (x, z)
+layout(rgba16f) COMP_RW(0, 5) uniform writeonly image3D dst;
+
+void main() {
+  ivec3 i = cellIndex(), old = i + uShift;
+  vec3 p = cellWorld(i);
+  if (p.y < textureLod(tGround, (p.xz - uGround.xy) * uGround.zw, 0.0).r) {
+    imageStore(dst, i, vec4(p.y < 0.0 ? vec3(0.0) : vec3(-uWind.x, 0.0, -uWind.y), 1.0));
+    return;
+  }
+  vec3 v = cellAt(tVel, old).xyz * exp(-uDt * 0.5);
+
+  // Vorticity confinement: gives back the small swirls that the grid smears out.
+  const ivec2 e = ivec2(1, 0);
+  vec3 grad = vec3(cellAt(tCurl, i + e.xyy).w - cellAt(tCurl, i - e.xyy).w,
+                   cellAt(tCurl, i + e.yxy).w - cellAt(tCurl, i - e.yxy).w,
+                   cellAt(tCurl, i + e.yyx).w - cellAt(tCurl, i - e.yyx).w);
+  v += cross(grad / (length(grad) + 1e-3), cellAt(tCurl, i).xyz) * (10.0 * uDt);
+
+  // Lifted fog is heavy and sinks back, air pressed down rises again; exhaust is hot.
+  v.y += (-9.0 * cellAt(tAir, old).y + 14.0 * cellAt(tWake, old).g) * uDt;
+
+  for (int k = 0; k < int(uCounts.x); k++) {
+    Ship s = uShips[k];
+    vec3 to = p - s.pos.xyz;
+    if (dot(to, to) > 100.0) continue;
+    vec3 up = cross(s.right.xyz, s.forward.xyz);
+    float speed = s.pos.w, age;
+    vec2 at;
+    // The nose parts the fog: out to both sides and over the hull.
+    if (swept(s, NOSE, p, at, age)) {
+      vec2 o = at / vec2(2.6, 1.2);
+      vec2 out2 = normalize(vec2(at.x, max(at.y, -0.2) + 0.5));
+      v += (s.right.xyz * out2.x + up * out2.y) * speed * 0.3 * exp(-dot(o, o));
+    }
+    // Air slips from under each wing to its top around the tip and keeps turning behind it.
+    if (swept(s, WING, p, at, age)) {
+      for (float side = -1.0; side <= 1.0; side += 2.0) {
+        vec2 c = vec2(at.x * side - TIP.x, at.y - TIP.y);  // x away from the hull
+        float r2 = dot(c, c), load = side > 0.0 ? s.right.w : s.forward.w;
+        float spin = load * 95.0 * (1.0 - exp(-r2 / 0.8)) / max(r2, 1e-3) * (1.0 - smoothstep(9.0, 25.0, r2));
+        v += (s.right.xyz * (-c.y * side) + up * c.x) * spin;
+      }
+    }
+    // The exhaust blows backwards, unevenly enough to break up.
+    if (swept(s, TAIL, p, at, age)) {
+      vec2 o = (at - vec2(0.0, 0.2)) / vec2(1.7, 0.7);
+      float jet = exp(-dot(o, o)) * s.step.w;
+      vec3 rough = vec3(hash2(p.xy + uCounts.z), hash2(p.yz + uCounts.z), hash2(p.zx + uCounts.z)) - 0.5;
+      v += (-s.forward.xyz * 70.0 + rough * 60.0) * jet;
+    }
+  }
+  for (int k = 0; k < int(uCounts.y); k++) {
+    vec3 d = p - uBlasts[k].pos.xyz;
+    float r = length(d), R = uBlasts[k].pos.w;
+    v += d / max(r, 1e-3) * uBlasts[k].force.x * min(r / R, R * R / max(r * r, 1e-3)) * exp(-pow2(r / (R * 3.0)));
+  }
+  float fast = length(v);
+  imageStore(dst, i, vec4(v * min(1.0, 220.0 / max(fast, 1e-3)), 0.0));
+}

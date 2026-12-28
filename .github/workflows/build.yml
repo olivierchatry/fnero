@@ -1,0 +1,67 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-arm64, os: macos-latest }
+          - { name: linux-x64, os: ubuntu-latest }
+          - { name: windows-x64, os: windows-latest, exe: .exe }
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Clang everywhere: js_math.cpp relies on its `fp contract` pragma to stay bit-exact.
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install SDL's Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+            libxkbcommon-dev libwayland-dev libdecor-0-dev libegl1-mesa-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev
+
+      # Each -D only matters on its own system: run on macOS 13.3+, and no VC++ redistributable on Windows.
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+
+      - name: Build
+        run: cmake --build build
+
+      # The cartridge ROM is not in the repository. These are the tests that do without it; the full suite
+      # (ctest --test-dir build) needs a local ROM.
+      - name: Test
+        run: build/fnero_tests -tc="$FILTER"
+        env:
+          FILTER: "*V8 bit for bit,*ECMAScript*,*speedometer*,*race times*,*best lap*,*best-lap*,writePng*,*impact particles*,*jet trails*,looks for the ROM*,the file dialog*,*panorama seam*,*violet dithering*,*dust columns*,*rolls up behind the wings*"
+
+      - name: Package
+        run: |
+          mkdir fnero
+          cp build/fnero${{ matrix.exe }} build/fnero_export_vox${{ matrix.exe }} assets/fonts/*-OFL.txt fnero/
+          cp third_party/spc/COPYING.LESSER fnero/spc-LGPL-2.1.txt
+          tar czf fnero-${{ matrix.name }}.tar.gz fnero
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fnero-${{ matrix.name }}
+          path: fnero-${{ matrix.name }}.tar.gz
+          if-no-files-found: error

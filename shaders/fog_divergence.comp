@@ -1,0 +1,25 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Air piling up in each cell (r) and which of its neighbours are solid (g, one bit each: nothing flows
+// through a wall), and the first guess of the pressure: what is left of the last step's.
+#include "fog_common.glsl"
+
+COMP_TEX(0) sampler3D tVel;
+COMP_TEX(1) sampler3D tPressure;  // last step
+layout(rgba16f) COMP_RW(0, 2) uniform writeonly image3D outDiv;
+layout(r32f) COMP_RW(1, 2) uniform writeonly image3D outPressure;
+
+void main() {
+  ivec3 i = cellIndex();
+  vec4 c = texelFetch(tVel, i, 0);
+  float div = 0.0;
+  int walls = 0;
+  for (int a = 0; a < 3; a++) {
+    ivec3 e = ivec3(a == 0, a == 1, a == 2);
+    vec4 lo = inBox(i - e) ? texelFetch(tVel, i - e, 0) : c, hi = inBox(i + e) ? texelFetch(tVel, i + e, 0) : c;
+    div += (hi.w > 0.5 ? 2.0 * hi[a] - c[a] : hi[a]) - (lo.w > 0.5 ? 2.0 * lo[a] - c[a] : lo[a]);
+    walls |= (lo.w > 0.5 ? 1 << (2 * a) : 0) | (hi.w > 0.5 ? 2 << (2 * a) : 0);
+  }
+  imageStore(outDiv, i, vec4(c.w > 0.5 ? 0.0 : div * 0.5 / uCell, float(walls), 0.0, 0.0));
+  imageStore(outPressure, i, vec4(cellAt(tPressure, i + uShift).r * 0.8));
+}

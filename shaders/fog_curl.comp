@@ -1,0 +1,17 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// How fast and around which axis the air turns: xyz the curl, a its length.
+#include "fog_common.glsl"
+
+COMP_TEX(0) sampler3D tVel;  // last step
+layout(rgba16f) COMP_RW(0, 1) uniform writeonly image3D dst;
+
+void main() {
+  ivec3 i = cellIndex() + uShift;
+  const ivec2 e = ivec2(1, 0);
+  vec3 dx = cellAt(tVel, i + e.xyy).xyz - cellAt(tVel, i - e.xyy).xyz;
+  vec3 dy = cellAt(tVel, i + e.yxy).xyz - cellAt(tVel, i - e.yxy).xyz;
+  vec3 dz = cellAt(tVel, i + e.yyx).xyz - cellAt(tVel, i - e.yyx).xyz;
+  vec3 w = vec3(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x) * 0.5 / uCell;
+  imageStore(dst, cellIndex(), vec4(w, length(w)));
+}

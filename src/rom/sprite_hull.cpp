@@ -1,0 +1,683 @@
+#include "rom/sprite_hull.h"
+
+#include <algorithm>
+#include <cmath>
+#include <numbers>
+#include <stdexcept>
+#include <type_traits>
+
+#include "rom/js_math.h"
+
+namespace fnero {
+namespace {
+
+double sq(double x) { return x * x; }
+
+struct Column;
+void blueFalcon(const Column&);
+void wildGoose(const Column&);
+void goldenFox(const Column&);
+void fireStingray(const Column&);
+
+struct OutlinePoint {
+  double z, x;
+};
+
+struct Guide {
+  double width, length, height;
+  int paint;
+  void (*build)(const Column&);
+  std::vector<OutlinePoint> outline;
+};
+
+// The drawings on pp. 14-17 of the SNES manual give the missing top view.
+// Use the dimension lines (mm) for aspect only. The game sets the race width.
+// Each guide is [column in the side sprite, half breadth in rear pixels].
+const Guide GUIDES[4] = {
+    {2540, 3564, 1275, 5, blueFalcon,
+     {{0, 2}, {3, 5.5}, {7, 7.5}, {10, 13.5}, {15, 16.5}, {18, 20}, {21, 22}, {46, 22}}},
+    {2650, 3560, 1275, 5, wildGoose,
+     {{0, 4}, {4, 7}, {5, 11}, {9, 17}, {14, 20}, {20, 21.8}, {26, 22},
+      {31, 21.5}, {35, 20}, {40, 16}, {42, 12}, {43, 5}, {48, 5}}},
+    {2630, 3261, 1402, 3, goldenFox,
+     {{0, 8}, {5, 14}, {10, 17}, {16, 20}, {23, 21.6}, {27, 22}, {34, 21.6}, {44, 19}}},
+    {2950, 3867, 1718, 4, fireStingray,
+     {{0, 5}, {3, 12}, {6, 16}, {11, 20}, {17, 22.4}, {22, 23}, {26, 22.4},
+      {30, 20}, {34, 16}, {37, 12}, {38, 8}, {39, 1}, {46, 1}}},
+};
+
+// The game gives more frames to shallow turns ($00:F268). Centre each
+// drawing on its approximate heading, keeping the side elevation square on.
+constexpr double YAW[13] = {0, 7.5, 15, 22.5, 30, 37.5, 49, 64, 90, 105, 127.5, 150, 180};
+
+double maxBreadth(const Guide& guide) {
+  double m = 0;
+  for (const auto& p : guide.outline) m = std::max(m, p.x);
+  return m;
+}
+
+using Profile = std::array<uint8_t, FRAME_WIDTH>;
+
+struct View {
+  Profile top, bottom;
+  int left, right;
+  double cos, sin, start, scale;
+  const SpriteFrame* pixels;
+  bool bevel = false;  // Task 12, finer grids: bevel the stair-steps between pixels
+
+  double project(double x, double z) const { return left + (x * cos + z * sin - start) * scale; }
+  // Out-of-range reads are undefined in TS, and every use treats that like 0.
+  int at(int x, int y) const {
+    const int i = y * FRAME_WIDTH + x;
+    return x >= 0 && x < FRAME_WIDTH && i >= 0 && i < FRAME_WIDTH * FRAME_HEIGHT ? (*pixels)[i] : 0;
+  }
+  int pixel(double x, double y) const {
+    const int px = static_cast<int>(std::floor(x)), py = static_cast<int>(std::floor(y));
+    const int i = py * FRAME_WIDTH + px;
+    const int p = i >= 0 && i < FRAME_WIDTH * FRAME_HEIGHT ? (*pixels)[i] : 0;
+    if (!bevel) return p;
+    // Scale2x: the corner nearest (x, y) goes to its two edge neighbours when they agree and neither
+    // continues past the pixel. Only the corner triangle, so a 45-degree edge comes out straight.
+    const double fx = x - px, fy = y - py;
+    const int sx = fx < 0.5 ? -1 : 1, sy = fy < 0.5 ? -1 : 1;
+    const int h = at(px + sx, py), v = at(px, py + sy);
+    const double cx = sx < 0 ? fx : 1 - fx, cy = sy < 0 ? fy : 1 - fy;
+    // h != 0: never bevel transparent air into a convex corner (gemini final review, finding 14).
+    if (h == v && h != 0 && h != p && h != at(px, py - sy) && v != at(px - sx, py) && cx + cy < 0.5) return h;
+    return p;
+  }
+};
+
+View silhouette(const SpriteFrame& pixels, double angle, const Guide& guide) {
+  View view;
+  view.pixels = &pixels;
+  view.top.fill(FRAME_HEIGHT);
+  view.bottom.fill(0);
+  int left = FRAME_WIDTH, right = 0;
+  for (int i = 0; i < static_cast<int>(pixels.size()); i++) {
+    if (!pixels[i]) continue;
+    const int x = i % FRAME_WIDTH, y = i / FRAME_WIDTH;
+    left = std::min(left, x);
+    right = std::max(right, x + 1);
+    view.top[x] = static_cast<uint8_t>(std::min<int>(view.top[x], y));
+    view.bottom[x] = static_cast<uint8_t>(y + 1);
+  }
+  // C++ only (ROM hardening): an empty view has no extent to register, and would leave the
+  // [left, right) interval inverted. The cartridge's 52 views are all drawn.
+  if (left >= right) throw std::runtime_error("F-Zero ROM machine sprite view is empty");
+  // The artist squeezed each angle into 48 pixels independently. Register
+  // its occupied columns against the projected extents of the plan view.
+  const double cos = jsCos(angle),
+               sin = jsSin(angle) * guide.length / guide.width *
+                     (2 * maxBreadth(guide) / guide.outline.back().z);
+  double start = INFINITY, end = -INFINITY;
+  for (const auto& [z, x] : guide.outline) {
+    start = std::min(start, z * sin - x * std::abs(cos));
+    end = std::max(end, z * sin + x * std::abs(cos));
+  }
+  view.left = left;
+  view.right = right;
+  view.cos = cos;
+  view.sin = sin;
+  view.start = start;
+  view.scale = (right - left) / (end - start);
+  return view;
+}
+
+double sample(const Profile& profile, double x) {
+  const double a = std::floor(x);
+  // C++ only (ROM hardening): clamp to the profile. Every lookup of the cartridge's own sprites
+  // lands inside it already; a malformed sprite must not read past the 48 columns.
+  const auto clampIndex = [](double v) { return static_cast<int>(std::clamp(v, 0.0, FRAME_WIDTH - 1.0)); };
+  const int i = clampIndex(a);
+  return profile[i] + (profile[clampIndex(std::ceil(x))] - profile[i]) * (x - a);
+}
+
+// Orthographic space carving. A vertical column only survives between
+// the highest floor and lowest roof across both sides of the turn.
+struct Carved {
+  double roof, floor;
+};
+Carved carve(const std::vector<View>& views, double x, double z) {
+  double roof = 0, floor = FRAME_HEIGHT;
+  for (const View& view : views) {
+    for (int sign = -1; sign <= 1; sign += 2) {
+      const double col = std::max<double>(view.left, std::min(view.right - 1.0, view.project(sign * x, z) - 0.5));
+      roof = std::max(roof, sample(view.top, col));
+      floor = std::min(floor, sample(view.bottom, col));
+    }
+  }
+  return {roof, floor};
+}
+
+struct JetCenter {
+  double x, y;
+  int radius;
+};
+
+// Palette 7 lights the turbine centres. Only the round spots have a
+// symmetric cross through the middle (the Falcon also has amber scoops).
+std::vector<JetCenter> jetCenters(const SpriteFrame& pixels) {
+  std::vector<JetCenter> result;
+  const auto at = [&](int i) { return i < static_cast<int>(pixels.size()) ? pixels[i] : 0; };
+  for (int y = 1; y < FRAME_HEIGHT - 1; y++) {
+    for (int x = 1; x < FRAME_WIDTH - 1; x++) {
+      const int i = y * FRAME_WIDTH + x;
+      if (pixels[i] != 7 || pixels[i - 1] == 7 || pixels[i - FRAME_WIDTH] == 7) continue;
+      const bool wide = pixels[i + 1] == 7;
+      const int mid = i + FRAME_WIDTH;
+      if (at(mid - 1) == 7 && at(mid + (wide ? 2 : 1)) == 7 && at(i + (wide ? 3 : 2) * FRAME_WIDTH) == 7) {
+        result.push_back({x + (wide ? 1 : 0.5), y + (wide ? 2 : 1.5), wide ? 9 : 6});
+      }
+    }
+  }
+  return result;
+}
+
+// Task 12: the engine discs of a hull sculpted `res` times finer. Every landmark is computed on the
+// resolution-1 grid (so the jets match it exactly) and the disc is drawn round at the fine grid.
+void addEnginesFine(Hull& hull, const SpriteFrame& rear, int machine, const std::array<uint32_t, 16>& colors,
+                    int res) {
+  const int width = hull.grid.width, height = hull.grid.height, depth = hull.grid.depth;
+  const int width0 = width / res, height0 = height / res, depth0 = depth / res;
+  auto& cells = hull.cells;
+  const auto put = [&](int x, int y, int z, uint32_t color) {
+    if (x >= 0 && x < width && y >= 0 && y < height && z >= 0 && z < depth)
+      cells[(static_cast<size_t>(y) * depth + z) * width + x] = color;
+  };
+  for (const JetCenter& p : jetCenters(rear)) {
+    const bool upperPod = machine == 1 && p.y < 20;
+    const double inset = machine == 1 && !upperPod ? 0.10 : machine == 3 ? 0.17 : 0;
+    const int z = depth0 - 2 - static_cast<int>(jsRound(inset * depth0));
+    const int x = static_cast<int>((p.x - FRAME_WIDTH / 2) * 2);
+    const int radius = machine == 0 ? 5 : upperPod ? 7 : p.radius;
+    const double row = upperPod ? p.y - 2.5 : p.y;
+    const int y = std::max(radius, static_cast<int>(jsRound(height0 * (1 - row / FRAME_HEIGHT))));
+    hull.jets.push_back({static_cast<double>(x) * res, static_cast<double>(y) * res,
+                         (z + 0.5 - depth0 / 2.0) * res, static_cast<double>(radius) * res});
+    // The resolution-1 disc spans columns width0/2 + x +- radius and rows y +- radius (cell centres).
+    const double cx = width0 / 2.0 + x, cy = y + 0.5;
+    for (int fy = (y - radius) * res; fy < (y + radius + 1) * res; fy++) {
+      for (int fx = static_cast<int>((cx - radius) * res); fx < static_cast<int>((cx + radius) * res); fx++) {
+        const double dx = (fx + 0.5) / res - cx, dy = (fy + 0.5) / res - cy;
+        const double d = jsHypot(dx, dy);
+        if (d > radius || fy >= height) continue;
+        for (int k = (z - radius) * res; k < z * res; k++) put(fx, fy, k, colors[13]);
+        const bool rim = d > radius - 1.45;
+        for (int k = z * res; k < (z + 1) * res; k++) put(fx, fy, k, rim ? colors[12] : colors[1]);
+        for (int k = (z + 1) * res; k < (z + 2) * res; k++)
+          put(fx, fy, k, rim ? colors[dy > 1.5 ? 11 : dy < -1.5 ? 13 : 12] : 0);
+        for (int k = (z + 2) * res; k < depth; k++) put(fx, fy, k, 0);
+      }
+    }
+  }
+}
+
+void addEngines(Hull& hull, const SpriteFrame& rear, int machine, const std::array<uint32_t, 16>& colors) {
+  const int width = hull.grid.width, height = hull.grid.height, depth = hull.grid.depth;
+  auto& cells = hull.cells;
+  // TS typed arrays ignore out-of-range writes.
+  const auto put = [&](int index, uint32_t color) {
+    if (index >= 0 && index < static_cast<int>(cells.size())) cells[index] = color;
+  };
+  for (const JetCenter& p : jetCenters(rear)) {
+    // The Goose's top turbine and the Stingray's rudder project beyond
+    // the lower exhausts. Leave room for the metal lip behind each disc.
+    const bool upperPod = machine == 1 && p.y < 20;
+    const double inset = machine == 1 && !upperPod ? 0.10 : machine == 3 ? 0.17 : 0;
+    const int z = depth - 2 - static_cast<int>(jsRound(inset * depth));
+    const int x = static_cast<int>((p.x - FRAME_WIDTH / 2) * 2);
+    const int radius = machine == 0 ? 5 : upperPod ? 7 : p.radius;
+    // The rear drawing looks down onto the overhanging centre pod. Align
+    // its face with the side elevation before seating the disc.
+    const double row = upperPod ? p.y - 2.5 : p.y;
+    const int y = std::max(radius, static_cast<int>(jsRound(height * (1 - row / FRAME_HEIGHT))));
+    hull.jets.push_back({static_cast<double>(x), static_cast<double>(y), z + 0.5 - depth / 2.0,
+                         static_cast<double>(radius)});
+    for (int j = -radius; j <= radius; j++) {
+      for (double i = -radius + 0.5; i < radius; i++) {
+        const double d = jsHypot(i, j);
+        if (d > radius || y + j >= height) continue;
+        const int index = static_cast<int>(((y + j) * depth + z) * width + width / 2.0 + x + i - 0.5);
+        for (int k = -radius; k < 0; k++) put(index + k * width, colors[13]);
+        const bool rim = d > radius - 1.45;
+        put(index, rim ? colors[12] : colors[1]);
+        put(index + width, rim ? colors[j > 1 ? 11 : j < -1 ? 13 : 12] : 0);
+        for (int k = z + 2; k < depth; k++) put(index + (k - z) * width, 0);
+      }
+    }
+  }
+}
+
+// Coordinates below are in sprite pixels. X starts at the centreline,
+// Z at the nose. The masks constrain the main volume, while these landmarks
+// separate overlapping parts and pick the right source for each painted panel.
+//
+// A paint is either a palette index or a function of the sprite row.
+struct Column {
+  double x, z, roof, floor, edge, profile, keel;
+  bool last;
+  const View &rear, &front, &side;
+  double u;
+  int rows, rowStart, rowEnd, height, width, depth, j, i;
+  Hull& hull;
+  const std::array<uint32_t, 16>& colors;
+
+  int rearPixel(double y) const { return rear.pixel(FRAME_WIDTH / 2 + x, y); }
+  int nosePixel(double y) const { return front.pixel(FRAME_WIDTH / 2 + x, y); }
+  int flank(double y) const { return side.pixel(u, y); }
+
+  double level(double row) const {
+    return jsRound((rowEnd - row) * height / rows);
+  }
+
+  // Draw in sprite coordinates (row 0 is up), mirroring each column.
+  template <class Paint>
+  void fill(double from, double to, Paint paint) const {
+    const int low = static_cast<int>(std::max(0.0, level(to)));
+    const int high = static_cast<int>(std::min<double>(height, level(from)));
+    for (int y = low; y < high; y++) {
+      const int index = (y * depth + j) * width + width / 2;
+      int p;
+      if constexpr (std::is_arithmetic_v<Paint>) p = paint;
+      else p = paint(rowEnd - (y + 0.5) * rows / height);
+      hull.cells[index + i] = hull.cells[index - 1 - i] = colors[p];
+    }
+  }
+};
+
+void blueFalcon(const Column& c) {
+  const double x = c.x, z = c.z, edge = c.edge, profile = c.profile, keel = c.keel;
+  double roof = c.roof, floor = c.floor;
+  const auto orElse = [](int p, int q) { return p ? p : q; };
+  // Blue Falcon. Sculpt the pointed cockpit fuselage, twin rounded engine
+  // nacelles with hooded amber shoulder pods, and full-height striped end plates.
+  // Keep a vertical slot beside the hinged trailing rudder (z >= 39) so the
+  // entire striped blade pivots cleanly without clipping the wing root.
+  if (x <= 20 && !(x > 17.5 && z >= 39)) {
+    if (z > 15) {
+      const double ramp = std::min(1.0, (z - 15) / 4);
+      const double rearFloor = std::min(30.0, 25 + (z - 15) / 2) - std::max(0.0, x - 16) * 0.6;
+      floor = std::max(floor, floor + (rearFloor - floor) * ramp);
+      const double nacelle = 10.5 + std::min(6.5, std::abs(x - 11.5)) * 0.72;
+      roof = std::max(roof, nacelle);
+      if (x > 16) roof = std::max(roof, 20.5 - std::abs(18 - x) * 0.7);
+    } else if (x >= 7) {
+      // Twin forward intake nacelles step smoothly behind the pointed nose.
+      const double lead = std::max(0.0, 15 - z);
+      roof = std::max(roof, 11 + std::abs(x - 11.5) * 0.65 + lead * 0.85);
+    }
+    if (x < 7 && z < 32) {
+      roof = profile + 5.2 * sq(x / 7) + std::max(0.0, z - 25) * 0.9;
+      if (z > 25) roof = std::min(roof, 10.5 + (7 - x) * 0.68);
+    }
+    if (x < 7 && z >= 32) {
+      roof = std::max(roof, 11.5 + sq(x / 7) * 3.5);
+    }
+    const double dorsalOval = sq(x / 3.8) + sq((z - 37.5) / 4.8);
+    const double canopyArch = sq(x / 5.5) + sq((z - 13) / 12.2);
+    const bool onCanopy = z > 1 && z < 25.2 && (canopyArch < 1 || (z < 12 && x < 2.8 + z * 0.22));
+    const bool nacelleHighlight = sq((x - 11.5) / 1.1) + sq((z - 29) / 13) < 1;
+    c.fill(roof, floor, [&](double y) -> int {
+      if (c.last) return orElse(c.rearPixel(y), 6);
+      // Metallic hover cushion sits under the side wing pods (z >= 16), not the nose.
+      if (z >= 16 && z <= 39.5 && x >= 8 && y > floor - 2.4) return y > floor - 1 ? 13 : 11;
+      if (z < 16 && y > floor - 1.2) return 6;
+      // Forward nose side intake scoop (metallic grey vent on flank at z = 9..16).
+      if (edge < 2.0 && z >= 8.5 && z < 16 && y >= 17 && y <= 25) {
+        const int p = c.flank(y);
+        if (p == 1 || p == 11 || p == 12 || p == 13) return p;
+      }
+      // Twin forward cyan air-intake mouths on the front face of the shoulder pods.
+      if (x >= 8 && x <= 14.5 && z >= 8 && z <= 13.5 && y >= 14 && y <= 21) {
+        const int p = c.nosePixel(y);
+        if (p == 3 || p == 4 || p == 1) return p;
+      }
+      // Curved light-blue brow ridge above each forward intake.
+      if (x >= 8 && x <= 14 && z >= 8.5 && z <= 12 && y < roof + 1.3) return 4;
+      // Cockpit canopy: charcoal nose cowl, dark glass visor, rounded green arch, side window.
+      if (onCanopy && y < roof + 3.2) {
+        if (z < 11 && x < 2.5) return x < 1.4 ? 12 : 13;
+        if (z >= 11 && z < 20.5 && x < 3.2) {
+          if (z < 12.5 || (z > 19 && x < 2.1)) return 12;
+          return 1;
+        }
+        if (z >= 20.5 && z < 23 && x < 2.2) return 13;
+        if (z >= 15.5 && z <= 22.5 && x > 3.6 && y > roof + 1.3) {
+          return y > roof + 2.3 ? 12 : 1;
+        }
+        const bool rim = canopyArch > 0.62 && z > 4 && z < 20.5 && y < roof + 1.1;
+        return rim ? 2 : 14;
+      }
+      // Side cockpit glass below green arch (visible in side elevation).
+      if (z >= 15.5 && z <= 23.5 && x >= 4.2 && x < 6.8 && y >= roof + 1.5 && y < roof + 4.6) {
+        const int p = c.flank(y);
+        if (p == 1 || p == 12 || p == 13) return p;
+      }
+      // Rear canopy cyan/grey vent louver tucked behind the rounded green dome.
+      if (z >= 24.8 && z <= 27.2 && x < 3.6 && y < roof + 2.0) {
+        return x < 1.8 ? 12 : 9;
+      }
+      // Dorsal ice-blue/white oval reactor hatch behind the cockpit.
+      if (dorsalOval < 1 && y < roof + 1.4) {
+        return dorsalOval < 0.24 ? 2 : dorsalOval < 0.66 ? 3 : 4;
+      }
+      // Compact rear-facing amber shoulder pods (blue hooded on top & outer side, yellow at rear).
+      if (x >= 13.8 && x <= 16.5 && z >= 43.5 && y >= roof + 1.0 && y < roof + 4.2) {
+        if (x < 14.3 || x > 16.1 || y < roof + 1.5 || y > roof + 3.6) return 12;
+        return 7;
+      }
+      // Concave gullies in deep blue; subtle tapered cyan highlight on nacelle crowns.
+      if ((x > 6.5 && x < 8.0 && z > 15) || (x > 16 && z > 17)) return 6;
+      if (nacelleHighlight && y < roof + 1) return 4;
+      return 5;
+    });
+  }
+  // Twin vertical end plates: sleek swept top without the far-fin perspective hump,
+  // unwarped forward chevron panel + hover skirt, and full-height striped trailing rudder.
+  if (x > 20 && z > 19) {
+    const double crown = z > 43 ? 5.5 + (z - 43) * 1.0 : 5.5;
+    const double sweep = 26.0 - (z - 19) * 1.42;
+    const double lip = std::max(crown, sweep);
+    const double bot = z >= 39 ? std::min(keel, 30.8 - std::max(0.0, z - 43.5) * 0.6) : keel;
+    c.fill(lip, bot, [&](double y) -> int {
+      const double tFull = (y - lip) / std::max(1.0, bot - lip);
+      if (c.last) return orElse(c.rearPixel(8.5 + tFull * 22), 5);
+      // Movable full-height rudder blade (z >= 39): pink/white stripes outside,
+      // blue/cyan stripes inside (matching oblique rear sprites 1..6).
+      if (z >= 39) {
+        const int p = c.flank(11 + tFull * 19.5);
+        if (x < 21.1) {
+          if (y < lip + 1.4) return 4;
+          if (y > bot - 1.8) return 6;
+          return p == 10 ? 4 : p == 8 ? 5 : 6;
+        }
+        return orElse(p, 5);
+      }
+      // Fixed forward end plate (z < 39): dark recessed inner wall with cyan rim,
+      // outer arrow/chevron decal uniformly scaled so lines stay crisp and horizontal.
+      if (x < 21.1) {
+        if (y > 27.5) return orElse(c.flank(y), 12);
+        return y < lip + 1.3 ? 4 : 6;
+      }
+      if (y > 27.5) return orElse(c.flank(y), 12);
+      const double mapped = 10.0 + (y - 5.5) * 17.5 / (27.5 - 5.5);
+      const int p = c.flank(mapped);
+      if (y < lip + 1.3 && (p == 0 || p == 5 || p == 6)) return 3;
+      return orElse(p, 5);
+    });
+  }
+}
+
+void wildGoose(const Column& c) {
+  const double x = c.x, z = c.z, roof = c.roof, edge = c.edge, profile = c.profile, keel = c.keel;
+  double floor = c.floor;
+  const auto orElse = [](int p, int q) { return p ? p : q; };
+  // Wild Goose. The front grille and side lettering wrap around a common
+  // green bumper, beneath the yellow louvered dome and tall dorsal fin.
+  if (z < 43) {
+    const double deck = std::max(roof, 15 + std::max(0.0, 4 - edge) * 0.8);
+    floor = std::max(floor, std::min(keel, 30.5) - std::max(0.0, 2 - edge) * 0.55);
+    // The side drawing exposes more of the vertical band than the
+    // oblique views. Fit its whole decal between the two bevels.
+    const double band = std::max(deck + 1, 18.0);
+    c.fill(deck, floor, [&](double y) -> int {
+      if (z < 7.5 && y > 20.5) return orElse(c.nosePixel(y + 1), 5);
+      if (z > 38 && y > 20) return orElse(c.rearPixel(y), 6);
+      if (edge < 3 && y >= band) return orElse(c.flank(20 + (y - band) * 11 / (floor - band)), 5);
+      if (y > floor - 1) return 6;
+      if (y < deck + 1) return edge < 2.2 ? 3 : edge < 4 ? 4 : 5;
+      return y < band ? 6 : 5;
+    });
+    const double hood = 14 * std::sqrt(std::max(0.0, 1 - sq((z - 19) / 16)));
+    if (x < hood) {
+      const double top = std::max(roof, 8.5 + sq(x / hood) * 4 + std::max(0.0, z - 25) * 0.7);
+      c.fill(top, deck + 1, [&](double y) -> int {
+        // Project the vivid magenta & white side window eyes onto the flanks of the yellow shell.
+        if (z >= 14.5 && z <= 25.5 && x > hood * 0.56) {
+          const int p = c.flank(13.8 + 3.6 * (y - top) / std::max(1.0, deck + 1 - top));
+          if (p == 15 || p == 2 || (p == 1 && y > top + 1.8)) return p;
+        }
+        if (y > deck - 1) return 6;
+        // Bold black rear cooling louvers wrapping across the back slope of the yellow dome.
+        if (z > 23.5 && z < 34.5 && x < hood - 1.2 && (std::fmod(z - 23.5, 2.5) < 0.9)) return 1;
+        return x > hood - 1.5 ? 9 : 8;
+      });
+    }
+  }
+  if (z < 19 && x < 4 + std::min({3.0, z * 0.35, (19 - z) * 0.5})) {
+    const double pane = profile + std::max(0.0, x - 4) * 0.65;
+    c.fill(pane, std::min(21.0, floor), [&](double y) -> int {
+      if (x > 5 && z < 14 && (c.flank(y) == 14 || c.flank(y) == 1)) return c.flank(y);
+      if (x > 4) return y < pane + 2 ? 8 : 9;
+      if (y > pane + 3) return 6;
+      return z < 14 ? orElse(c.nosePixel(21 - z), 14) : 8;
+    });
+  }
+  // Upper cylindrical turbine pod and tall vertical dorsal fin (full-height rudder behind z=39).
+  if (z >= 34 && x < 5.2) {
+    const double bevel = 4.2 * sq(x / 5.2);
+    const double podTop = 6.8 + bevel;
+    const double podBot = 19.5 - bevel;
+    c.fill(podTop, podBot, [&](double y) -> int {
+      if (x >= 2.8 && y >= 7.5 && y <= 14.5) {
+        const int p = c.flank(y);
+        if (p == 2 || p == 11 || p == 12 || p == 1) return p;
+      }
+      return y < podTop + 1.2 ? 4 : y > podBot - 1.5 ? 6 : 5;
+    });
+    // Sturdy pylon joining the upper pod cleanly to the rear green deck.
+    if (x < 2.6 && z >= 35.5 && z < 43.5) c.fill(16, 23, 6);
+    // Tall dorsal tail fin rising cleanly above the upper turbine pod (rows 0..7).
+    if (x < 1 && z >= 36.5) {
+      const double finTop = z < 38 ? 1.2 : 0.2;
+      c.fill(finTop, 7.5, [&](double y) -> int {
+        if (c.last || z > 46.2) return orElse(c.rearPixel(std::max(1.0, y + 1)), 10);
+        if (y < finTop + 1.1) return z < 39.5 ? 8 : 9;
+        if (z < 38.6) return 10;
+        return orElse(c.flank(y), 6);
+      });
+    }
+  }
+}
+
+void goldenFox(const Column& c) {
+  const double x = c.x, z = c.z, edge = c.edge, profile = c.profile;
+  double roof = c.roof, floor = c.floor;
+  const auto orElse = [](int p, int q) { return p ? p : q; };
+  // Golden Fox. Sculpt twin rounded golden sponsons around the tall dark-blue
+  // cockpit greenhouse, expose the low rear deck & red light bar, and keep the
+  // full-height blue-and-white spoiler uprights swinging cleanly below the wing.
+  if (x > 5.8 && x < 7.6 && z < 7.5) return;
+  if (x < 6.5) {
+    roof = z < 27
+               ? profile + std::max(0.0, x - 4.8) * 1.1
+               : std::max(roof, 10.5 + (z - 27) * 0.52);
+  } else {
+    // Rounded twin golden pontoons: lower than the cockpit so the greenhouse
+    // and full-height blue spoiler uprights stand out cleanly.
+    const double arch = sq((x - 13.5) / 8.5) * 4.2;
+    const double foreAft = z < 16 ? sq((16 - z) / 16) * 4.5 : z > 28 ? ((z - 28) / 16) * 2.2 : 0;
+    const double innerGully = x < 9.5 ? (9.5 - x) * 0.85 : 0;
+    roof = std::max(roof, 15.2 + arch + foreAft + innerGully);
+  }
+  floor = std::max(floor, std::min(31.0, 24 + z / 3) - std::max(0.0, x - 17) * 0.55);
+  c.fill(roof, floor, [&](double y) -> int {
+    if (c.last) return orElse(c.rearPixel(y), 6);
+    if (y > floor - 1.1) return 6;
+    // Lower periwinkle-blue bumper trim wrapping around the entire hull.
+    if (y > floor - 2.8 && (x >= 6.5 || z < 5)) return 10;
+    // Tall angular cockpit canopy: dark-blue roof, silver/dark side windows, sloped nose cone.
+    if (x < 6.5 && z < 27) {
+      if (z >= 9.5 && z <= 24.5 && x >= 4.2 && y >= roof + 1.4 && y < 17) {
+        const int p = c.flank(y);
+        if (p == 1 || p == 12 || p == 13 || p == 14) return p;
+      }
+      if (y < roof + 3.2) {
+        if ((z > 12 && z < 13.5) || (x > 4.8 && y < roof + 1.5)) return 4;
+        return orElse(c.nosePixel(27 - z * 0.7), 14);
+      }
+    }
+    // Deep recessed channel between cockpit and twin sponsons.
+    if (x >= 6.5 && x < 7.8 && z < 28) return 6;
+    // Glowing crimson/pink rear light bar & blue rear vent recessed into the tail deck.
+    if (z >= 41.2 && x < 9.8 && y >= 16.5 && y <= 22) {
+      const int p = c.rearPixel(y);
+      if (p == 8 || p == 9 || p == 10 || p == 1) return p;
+    }
+    // Purple side markings and shading on the outer flanks of the pontoons.
+    if (edge < 2.2 && y > 20) return orElse(c.flank(y), 4);
+    // Rounded golden shading: bright yellow crown -> warm gold -> deep gold.
+    if (y < roof + 1.1 && x > 11.2 && x < 16.2 && z > 8 && z < 35) return 3;
+    return y < roof + 3.5 ? 4 : 5;
+  });
+  // Full-height twin vertical spoiler uprights (fixed front post supports the
+  // wing; trailing blue-and-white blade z >= 37 pivots cleanly from wing to deck).
+  if (x >= 11 && x < 13.5 && z >= 27) {
+    const double finTop = std::max(z > 41.2 ? 3.8 : profile, 18.5 - (z - 27) * 2.5);
+    c.fill(finTop, 18.5, [&](double y) -> int {
+      if (c.last) return orElse(c.rearPixel(y), 5);
+      return orElse(c.flank(y), 5);
+    });
+  }
+  // Horizontal rear spoiler wing anchored solidly onto the fixed forward uprights (z = 34..41).
+  if (x < 11 && z >= 34 && z <= 41.2) {
+    c.fill(1, 4, [&](double y) { return y < 2 ? 3 : orElse(c.nosePixel(y), 4); });
+  }
+}
+
+void fireStingray(const Column& c) {
+  const double x = c.x, z = c.z, floor = c.floor, edge = c.edge, profile = c.profile, keel = c.keel;
+  double roof = c.roof;
+  const auto orElse = [](int p, int q) { return p ? p : q; };
+  // Fire Stingray. Project the flames around the rounded shoulders, join the
+  // full-height striped tail rudder with its silver mounting strut, and keep
+  // the lavender rim & front lamps crisp.
+  if (z < 38) {
+    if (x < 6 && z < 30) roof = profile + std::max(0.0, x - 4.5) * 0.8;
+    const double bubble = sq((x - 15) / 4.5) + sq((z - 21) / 6);
+    if (bubble < 1) roof -= 2.6 * std::sqrt(1 - bubble);
+    if (x > 6 && x < 7) roof += 1;
+    if (z > 29) roof += sq(z - 29) * 0.09;
+    c.fill(roof, floor, [&](double y) -> int {
+      if (y > floor - 1.1) return 6;
+      if (y > floor - 2.9) return 3;
+      if (z < 6 && y >= 19) return orElse(c.nosePixel(y + 2), 5);
+      if (z < 12 && x < 6 && y < roof + 3) return orElse(c.nosePixel(23 - z * 1.3), 14);
+      if (bubble < 1 && y < roof + 3) {
+        if (bubble > 0.78 && z > 22) return 6;
+        if (bubble < 0.25 && y < roof + 1) return 3;
+        return orElse(c.flank(15 + (x - 15) * 0.6), 4);
+      }
+      if (x < 6 && z < 29) return y < roof + 1 ? 3 : 5;
+      if (z > 19) {
+        const int p = c.flank(y);
+        if (edge < 5 && p >= 8 && p <= 10) return p;
+        const int wrap = c.rearPixel(y + (z - 32) * 0.65);
+        if (x > 2 && edge > 2 && wrap >= 8 && wrap <= 10) return wrap;
+      }
+      return y > floor - 6 ? 5 : 4;
+    });
+    // Include the complete pair of lamps on the curved nose. The grille
+    // is a few rows higher here than in the head-on projection.
+    if (z < 5 && x > 5 && x < 11) {
+      c.fill(19, 26, [&](double y) { return orElse(c.nosePixel(y + 2), 5); });
+    }
+  }
+  // Dorsal fin sweep, metallic silver horizontal hinge strut (rows 10..15),
+  // and full-height yellow/black-barred tail rudder (z >= 40).
+  if (x < 1 && z >= 30) {
+    c.fill(profile, z < 40 ? 15.2 : keel, [&](double y) -> int {
+      if (z < 40 && y >= 10) return orElse(c.flank(y), 11);
+      return orElse(c.flank(y), 6);
+    });
+    if (z < 40) c.fill(24, keel, 6);
+  }
+}
+
+}  // namespace
+
+Hull sculptHull(int machine, const std::array<RGB, 16>& palette, const std::vector<SpriteFrame>& sprites,
+                int resolution) {
+  const int res = std::max(1, resolution);
+  if (machine < 0 || machine > 3 || sprites.size() != FRONT + 1)
+    throw std::runtime_error("sculptHull: invalid machine or sprite set");
+  const Guide& guide = GUIDES[machine];
+  std::vector<View> views;
+  for (size_t i = 0; i < sprites.size(); i++) {
+    views.push_back(silhouette(sprites[i], YAW[i] * std::numbers::pi / 180, guide));
+  }
+  if (res > 1)
+    for (View& view : views) view.bevel = true;
+  const View &rear = views[REAR], &side = views[SIDE], &front = views[FRONT];
+  // Two voxels per rear pixel. Keep model coordinates independent of
+  // padding in the frame and of the 3D scene's world scale.
+  const double length = guide.outline.back().z;
+  const int width0 = static_cast<int>(4 * maxBreadth(guide));
+  const int depth0 = static_cast<int>(jsRound(width0 * guide.length / guide.width));
+  const int height0 = static_cast<int>(jsRound(width0 * guide.height / guide.width));
+  const int width = width0 * res, depth = depth0 * res, height = height0 * res;
+  Hull hull;
+  hull.grid = {width, height, depth, 6.0 / width0 / res};
+  hull.cells.assign(static_cast<size_t>(width) * depth * height, 0);
+  std::array<uint32_t, 16> colors;
+  for (int i = 0; i < 16; i++) {
+    colors[i] = static_cast<uint32_t>(palette[i].r << 16 | palette[i].g << 8 | palette[i].b);
+  }
+  // Reserve packed zero for air. Opaque SNES black reads as dark glass/ink.
+  colors[1] = 0x091025;
+  hull.paint = colors[guide.paint];
+  const int rowStart = *std::min_element(side.top.begin(), side.top.end());
+  const int rowEnd = *std::max_element(side.bottom.begin(), side.bottom.end());
+  const int rows = rowEnd - rowStart;
+  if (rows <= 0) throw std::runtime_error("F-Zero ROM machine side sprite is empty");
+  // Rudder bounds come from the resolution-1 grid, scaled: the hinges stay where they are.
+  const auto level = [&](double row) { return static_cast<int>(jsRound((rowEnd - row) * height0 / rows)); };
+
+  // Use the same sprite coordinates as the sculpt below. Only cut out
+  // trailing blades, leaving the deck, engine bells and spoiler fixed.
+  const auto rudder = [&](double inner, double outer, double start, double from, double to) {
+    const int hinge = static_cast<int>(jsRound(start * depth0 / length)) * res;
+    const int base = level(to) * res, top = level(from) * res;
+    const int center = width0 / 2;
+    const int left = static_cast<int>(center + inner * 2) * res, right = static_cast<int>(center + outer * 2) * res;
+    // C++ only (ROM hardening): the levels come from the side sprite's occupied rows. A sprite
+    // drawn differently from the cartridge's can put a rudder outside the grid; reject it here,
+    // before hullParts() cuts it out of the voxels (which checks again).
+    if (base < 0 || top > height || base >= top) throw std::runtime_error("F-Zero ROM machine rudder outside hull");
+    hull.rudders.push_back({left, right, base, top, hinge});
+    if (inner > 0) hull.rudders.push_back({width - right, width - left, base, top, hinge});
+  };
+  switch (machine) {
+    case 0: rudder(20, 22, 39, rowStart, rowEnd); break;    // Falcon end plates
+    case 1: rudder(-1, 1, 39, rowStart, 7); break;          // Goose dorsal tail fin
+    case 2: rudder(11, 13.5, 37, 4, 17.5); break;           // Fox spoiler uprights
+    case 3: rudder(-1, 1, 40, rowStart, rowEnd); break;     // Stingray tail
+  }
+
+  for (int j = 0; j < depth; j++) {
+    const double z = (j + 0.5) * length / depth;
+    size_t next = 0;
+    while (guide.outline[next].z < z) next++;
+    const auto [a, b] = guide.outline[next - 1];
+    const auto [c, d] = guide.outline[next];
+    const double span = b + (d - b) * (z - a) / (c - a);
+    const double u = side.project(0, z);
+    const double profile = sample(side.top, std::min(side.right - 1.0, std::max(0.0, u - 0.5)));
+    const double keel = sample(side.bottom, std::min(side.right - 1.0, u));
+    for (int i = 0; i < width / 2; i++) {
+      // Two voxels per rear pixel at resolution 1; finer grids sample between the pixels.
+      const double x = (i + 0.5) / (2 * res);
+      if (x > span) continue;
+      const auto [roof, floor] = carve(views, x, z);
+      // The rear paint covers the last slice of the resolution-1 grid.
+      guide.build(Column{x, z, roof, floor, span - x, profile, keel, j >= depth - res, rear, front, side, u,
+                         rows, rowStart, rowEnd, height, width, depth, j, i, hull, colors});
+    }
+  }
+  if (res == 1) addEngines(hull, sprites[REAR], machine, colors);
+  else addEnginesFine(hull, sprites[REAR], machine, colors, res);
+  return hull;
+}
+
+}  // namespace fnero
