@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
+#include <numbers>
 
 #include "gfx/device.h"
 #include "shaders/thruster_halo_frag.h"
@@ -71,13 +71,6 @@ HSL getHSL(const glm::dvec3& c) {
   return {hue, saturation, lightness};
 }
 
-glm::dvec3 normalized(const glm::dvec3& v) {
-  const double len = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
-  return v * (1 / (len != 0 ? len : 1));
-}
-
-double lengthSq(const glm::dvec3& v) { return v.x * v.x + v.y * v.y + v.z * v.z; }
-
 }  // namespace
 
 /** Plasma hue from the hull paint. Pure blue whitens to violet and pure yellow to cream: steer both clear. */
@@ -111,16 +104,14 @@ Thrusters::Thrusters(Object3D& root, Object3D& body, std::span<const Jet> specs,
   }
   for (glm::dvec4& n : nozzles) n = {0, 0, 0, 1};  // new THREE.Vector4()
 
-  trail.position.assign(count * TRAIL_POINTS * 6, 0.0f);
-  trail.aDir.assign(trail.position.size(), 0.0f);
-  trail.aST.assign(trail.position.size(), 0.0f);
+  trail.positions.resize(count * TRAIL_POINTS * 2);
+  trail.normals.resize(trail.positions.size());
   for (size_t j = 0; j < count; j++) {
     for (uint32_t i = 0; i < uint32_t(TRAIL_POINTS); i++) {
       const uint32_t v = uint32_t((j * TRAIL_POINTS + i) * 2);
       const double w = radii[j] * 0.75, t = double(i) / (TRAIL_POINTS - 1);
-      const float st[6] = {float(-w), 0, float(t), float(w), 0, float(t)};
-      std::memcpy(&trail.aST[v * 3], st, sizeof st);
-      if (i < uint32_t(TRAIL_POINTS) - 1) trail.index.insert(trail.index.end(), {v, v + 1, v + 2, v + 1, v + 3, v + 2});
+      trail.colors.insert(trail.colors.end(), {{-w, 0, t, 0}, {w, 0, t, 0}});
+      if (i < uint32_t(TRAIL_POINTS) - 1) trail.indices.insert(trail.indices.end(), {v, v + 1, v + 2, v + 1, v + 3, v + 2});
     }
   }
 }
@@ -140,7 +131,7 @@ void Thrusters::update(double throttle, bool boost, double timeSec, double altit
   ignite_ = on && !wasOn_ ? 1 : ignite_ * std::exp(-dt * 14);
   wasOn_ = on;
   spool_ += ((on ? 1 : 0) - spool_) * (1 - std::exp(-dt * (on ? 16 : 9)));
-  lit = spool_ * spool_ * (3 - 2 * spool_);
+  lit = glm::smoothstep(0.0, 1.0, spool_);
   const double sputter = 1 + 1.6 * lit * (1 - lit) * std::sin(timeSec * 157 + 3 * std::sin(timeSec * 41));
   const double glow = (0.3 + 0.7 * lit) * sputter + ignite_ * 1.4;
   const double t = std::min(1.2, std::max(0.0, throttle));
@@ -168,12 +159,11 @@ void Thrusters::update(double throttle, bool boost, double timeSec, double altit
   // points in a corner. Without it the flame and its trail meet at an angle.
   at_ = body.getWorldPosition();
   prev_ -= at_;
-  if (lengthSq(prev_) > 1e-4 && lengthSq(prev_) < 400) {
-    const glm::dvec3 toward = normalized(prev_);
-    wake_ += (toward - wake_) * (1 - std::exp(-dt * 20));
+  if (const double moved = glm::length(prev_); moved > 0.01 && moved < 20) {
+    wake_ += (prev_ / moved - wake_) * (1 - std::exp(-dt * 20));
   }
   prev_ = at_;
-  if (glm::dot(wake_, axis) > 0.5) axis = normalized(axis + (wake_ - axis) * 0.5);
+  if (glm::dot(wake_, axis) > 0.5) axis = glm::normalize(axis + (wake_ - axis) * 0.5);
   const glm::dvec3 local = transformDirection(axis, glm::inverse(body.matrixWorld));
   // Thrust vectoring: the nozzles swing with the rudders and take the flame, trail and mirror along.
   const double c = std::cos(vectoring), s = std::sin(vectoring);
@@ -186,9 +176,6 @@ void Thrusters::update(double throttle, bool boost, double timeSec, double altit
   uDeck = root.position.y + 0.05;
   mirrorVisible = altitude >= -0.5;
 
-  std::vector<float>& pos = trail.position;
-  std::vector<float>& dir = trail.aDir;
-  std::vector<float>& st = trail.aST;
   for (size_t j = 0; j < jets.size(); j++) {
     ThrusterJet& jet = jets[j];
     jet.updateMatrixWorld(body.matrixWorld);
@@ -197,29 +184,26 @@ void Thrusters::update(double throttle, bool boost, double timeSec, double altit
     at_ = glm::dvec3(jet.matrixWorld * glm::dvec4(exitCenter, 1));
     nozzles[j] = {at_.x, at_.y, at_.z, radii[j]};
     at_ += axis * (reach * 0.4);  // the flame dissolves into its trail
-    const size_t head = j * TRAIL_POINTS * 6, size = TRAIL_POINTS * 6;
+    constexpr size_t size = TRAIL_POINTS * 2;
+    glm::vec3 *pos = &trail.positions[j * size], *dir = &trail.normals[j * size];
+    glm::vec4* st = &trail.colors[j * size];
     // Point 0 rides on the flame, point 1 is the last one laid down. Laying points by distance keeps
     // the ribbon intact when paused or on fast displays, where two frames can share a position.
-    const double dx = at_.x - pos[head + 6], dy = at_.y - pos[head + 7], dz = at_.z - pos[head + 8];
-    const double step = dx * dx + dy * dy + dz * dz;
-    const float a[3] = {float(at_.x), float(at_.y), float(at_.z)};
+    const glm::dvec3 moved = at_ - glm::dvec3(pos[2]);
+    const double step = glm::dot(moved, moved);
     if (!primed_ || step > 400) {
-      for (size_t i = 0; i < size; i += 3) std::memcpy(&pos[head + i], a, sizeof a);
-      std::fill(dir.begin() + head, dir.begin() + head + size, 0.0f);
+      std::fill_n(pos, size, glm::vec3(at_));
+      std::fill_n(dir, size, glm::vec3(0.0f));
     } else {
       if (step > 0.36) {
-        std::memmove(&pos[head + 6], &pos[head], (size - 6) * sizeof(float));
-        std::memmove(&dir[head + 6], &dir[head], (size - 6) * sizeof(float));
-        for (size_t o = head + size - 6; o > head; o -= 6) st[o + 1] = st[o + 4] = st[o - 5];
+        std::copy_backward(pos, pos + size - 2, pos + size);
+        std::copy_backward(dir, dir + size - 2, dir + size);
+        for (size_t i = size - 1; i > 1; i--) st[i].y = st[i - 2].y;
       }
-      std::memcpy(&pos[head], a, sizeof a);
-      std::memcpy(&pos[head + 3], a, sizeof a);
-      if (step > 1e-6) {
-        const float d[6] = {float(dx), float(dy), float(dz), float(dx), float(dy), float(dz)};
-        std::memcpy(&dir[head], d, sizeof d);
-      }
+      pos[0] = pos[1] = glm::vec3(at_);
+      if (step > 1e-6) dir[0] = dir[1] = glm::vec3(moved);
     }
-    st[head + 1] = st[head + 4] = float(timeSec);
+    st[0].y = st[1].y = float(timeSec);
   }
   primed_ = true;
 }
@@ -234,10 +218,10 @@ void Thrusters::updateMatrixWorld() {
 }
 
 glm::dmat4 Thrusters::petal(int i) const {
-  const double angle = i * 2 * 3.141592653589793 / PETALS, hinge = i % 2 ? 1 - SEAL_INSET : 1;
+  const double angle = i * 2 * std::numbers::pi / PETALS, hinge = i % 2 ? 1 - SEAL_INSET : 1;
   const glm::dvec3 out(std::cos(angle), std::sin(angle), 0);
-  const glm::dvec3 z = normalized(exitCenter + out * (exitRadius - 1));
-  const glm::dvec3 y = normalized(out - z * glm::dot(out, z)), x = glm::cross(y, z);
+  const glm::dvec3 z = glm::normalize(exitCenter + out * (exitRadius - 1));
+  const glm::dvec3 y = glm::normalize(out - z * glm::dot(out, z)), x = glm::cross(y, z);
   return {glm::dvec4(x, 0), glm::dvec4(y, 0), glm::dvec4(z, 0), glm::dvec4(out * hinge, 1)};
 }
 
@@ -266,23 +250,6 @@ ThrusterRenderer::ThrusterRenderer(gfx::Device& dev, const gfx::RenderTarget& ta
   nozzleGeo_ = gfx::Mesh(dev, gfx::circleGeometry(1, 32));
   haloGeo_ = gfx::Mesh(dev, gfx::planeGeometry(8, 8));
   mirrorGeo_ = gfx::Mesh(dev, gfx::planeGeometry(1, 1).translate(0.5f, 0.5f, 0));
-}
-
-void ThrusterRenderer::uploadTrail(gfx::Device& dev, const Thrusters& t, gfx::Mesh& mesh) const {
-  if (t.trail.index.empty()) return;  // no jets
-  gfx::Geometry geo;
-  const size_t n = t.trail.position.size() / 3;
-  geo.positions.resize(n);
-  geo.normals.resize(n);
-  geo.colors.resize(n);
-  for (size_t i = 0; i < n; i++) {
-    geo.positions[i] = {t.trail.position[i * 3], t.trail.position[i * 3 + 1], t.trail.position[i * 3 + 2]};
-    geo.normals[i] = {t.trail.aDir[i * 3], t.trail.aDir[i * 3 + 1], t.trail.aDir[i * 3 + 2]};
-    geo.colors[i] = {t.trail.aST[i * 3], t.trail.aST[i * 3 + 1], t.trail.aST[i * 3 + 2], 0};
-  }
-  geo.indices = t.trail.index;
-  if (!mesh.vertices.get()) mesh = gfx::Mesh(dev, geo);
-  else mesh.update(geo);
 }
 
 void ThrusterRenderer::draw(gfx::Pass& pass, Layer layer, const Thrusters& t, int jet, const gfx::Mesh* trailMesh) const {

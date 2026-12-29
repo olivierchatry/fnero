@@ -1,5 +1,4 @@
 #pragma once
-// Port of src/engine/opponentPool.ts.
 #include <cstdint>
 #include <optional>
 #include <vector>

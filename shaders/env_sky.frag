@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// Venue IBL source: the gradient sky dome of voxelScene.ts buildEnvScene() (HDR sun, neon horizon
+// Venue IBL source: a gradient sky dome (HDR sun, neon horizon
 // bands), evaluated per cube texel for gfx::EnvironmentMap::fromShader().
 #include "common.glsl"
 

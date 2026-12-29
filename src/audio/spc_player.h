@@ -1,6 +1,5 @@
 #pragma once
-// Port of src/audio/spcPlayer.ts. The TS module instantiates spc.wasm; here the
-// same blargg sources (third_party/spc) are linked and called directly.
+// The cartridge's sound driver on blargg's SPC700 and DSP (third_party/spc), resampled to the device's rate.
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -24,15 +23,13 @@ SoundProgram readSoundProgram(std::span<const uint8_t> rom, const TrackMetadata*
 using Ports = std::array<int32_t, 4>;
 
 struct AudioMessage {
-  // unload (C++ only): the cartridge's program failed to load. Forget the previous one, so that a
-  // later pause(false) cannot resume it, and ignore port writes until the next successful load.
-  // pause: stops the chip. The game no longer sends it: the cartridge's pause keeps the song going.
-  enum class Type { load, ports, pause, unload };
+  // unload: the cartridge's program failed to load. Forget the previous one and ignore port writes until
+  // the next successful load.
+  enum class Type { load, ports, unload };
   Type type;
   // load only. Shared so that taking a message on the audio thread never allocates or frees.
   std::shared_ptr<const SoundProgram> program{};
   Ports ports{};  // load and ports
-  bool paused = false;  // pause only
 };
 
 /** Stereo SPC output, linearly resampled to the audio device's clock. */
@@ -49,7 +46,6 @@ class SpcPlayer {
  private:
   static constexpr int32_t BLOCK = 128;
 
-  // bridge.cpp: boot, ports, render.
   uint8_t* boot(int32_t pc);
   void ports(const Ports& values);
   const short* render(int32_t frames);
@@ -60,9 +56,8 @@ class SpcPlayer {
   double position = BLOCK;
   int32_t left = 0;
   int32_t right = 0;
-  bool paused = true;
-  // C++ only: no program booted. Writing a port to a chip that was never booted runs its CPU
-  // without its cycle table, which never returns (codex final review, finding 4).
+  // Whether a program runs. Writing a port to a chip that was never booted runs its CPU
+  // without its cycle table, which never returns.
   bool loaded = false;
 };
 

@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// postFx.ts VolumeResolveShader. Temporal resolve: reproject last frame's accumulated volume through
+// Temporal resolve: reproject last frame's accumulated volume through
 // the previous view-projection (at the fog, or at the surface in front of it), clip it to the
 // mean ± 1.25σ of the current 3×3 neighbourhood to reject stale history (ghosting), then blend in
 // 15-24% of the new frame (all of it near the camera).

@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
-#include <limits>
 
 #include "engine/fzero_physics.h"
 
@@ -31,7 +30,7 @@ PlayerCourse& advancePlayerCourse(RacerState& p, const DecodedTrack& track, cons
   const auto& points = track.checkpoints;
   const int32_t n = static_cast<int32_t>(points.size());
   const double x = std::floor(p.x), y = std::floor(p.y);
-  // An index outside the map reads `undefined` in TS, which equals no tile.
+  // Outside the map there is no tile.
   const int64_t key = int64_t(toInt32(y) >> 3) * 1024 + (toInt32(x) >> 3);
   const int32_t tile = key >= 0 && key < int64_t(track.tiles.size()) ? track.tiles[key] : -1;
   const bool alternate = route.alternate;

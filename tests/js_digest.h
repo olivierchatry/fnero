@@ -1,6 +1,5 @@
 #pragma once
-// Test helpers reproducing `createHash('sha256').update(JSON.stringify(frames))`
-// from the vitest suites: ECMAScript Number::toString and a streaming SHA-256.
+// Digests of the golden runs, sha256(JSON.stringify(frames)): ECMAScript Number::toString and a streaming SHA-256.
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -136,7 +135,7 @@ class Sha256 {
 // createHash('sha256').update(json).digest('hex').slice(0, 16)
 inline std::string digest16(std::string_view json) { return Sha256().update(json).hex().substr(0, 16); }
 
-// vitest toBeCloseTo(expected, digits)
+// Within half of the last of `digits` decimals.
 inline bool closeTo(double received, double expected, int digits = 2) {
   return std::abs(expected - received) < std::pow(10.0, -digits) / 2;
 }

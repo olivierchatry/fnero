@@ -1,5 +1,4 @@
 #pragma once
-// Port of src/engine/cpuDriver.ts.
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -22,7 +21,7 @@ struct Target {
 
 // $D55B expands the three ROM classes into speed and turn tables. Master
 // uses the Expert class too ($03:8845) and sets $0F3D, see selectSettings.
-// TS Record<Difficulty, number>; index with classOf(difficulty).
+// Index with classOf(difficulty).
 inline constexpr std::array<int32_t, 4> classes{0, 1, 2, 2};  // beginner, standard, expert, master
 int32_t classOf(Difficulty difficulty);
 
@@ -47,7 +46,7 @@ class CpuDriver {
             bool practice = false);
 
   const Target& target() const { return targets[targetIndex]; }
-  // C++ only (render): whether this tick's input holds the throttle, the CPU's throttleHeld.
+  // For rendering: whether this tick's input holds the throttle, the CPU's throttleHeld.
   bool accelerating() const { return accelerate; }
 
   // $E273 sets the whole-pixel words, leaving both subpixel words intact.
@@ -57,7 +56,7 @@ class CpuDriver {
   void prepare(RacerState& r, const RaceSession& session, std::vector<RaceEvent>& events, double dt);
   void move(RacerState& r, const RaceSession& session);
 
-  std::vector<Target> targets;  // readonly in TS
+  std::vector<Target> targets;
   // Absolute gate, including the lap. The start line is gate -1 on the grid.
   int32_t gate = -1;
 

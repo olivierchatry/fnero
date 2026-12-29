@@ -10,7 +10,7 @@
 
 using namespace fnero;
 
-TEST_CASE("exports the same .vox bytes as scripts/exportMachines.ts") {
+TEST_CASE("exports the same .vox bytes as the golden files") {
   const FZeroRomData rom = parseFZeroRom(testRomBytes());
   REQUIRE(rom.machines[0].name == "BLUE FALCON");
   const auto data = encodeVox(machineHull(rom, 4 + rom.machines[0].id));

@@ -2,11 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
-#include <glm/gtc/quaternion.hpp>
 #include <numbers>
 
 #include "gfx/device.h"
 #include "gfx/math.h"
+#include "render/object3d.h"
 #include "render/voxel_mesher.h"  // WORLD_SCALE, TILE_WORLD_SIZE
 #include "rom/js_math.h"
 #include "shaders/horizon_frag.h"
@@ -18,40 +18,18 @@ namespace {
 
 constexpr double PI = std::numbers::pi;
 
-/** Ground fog thickness per venue: sea mist, canyon dust, storm murk, lava smoke… */
-float groundFogOf(VenueStyle s) {
-  switch (s) {
-    case VenueStyle::city: return 0.42f;
-    case VenueStyle::silence: return 0.58f;
-    case VenueStyle::ocean: return 0.48f;
-    case VenueStyle::desert: return 0.38f;
-    case VenueStyle::wind: return 0.68f;
-    case VenueStyle::port: return 0.52f;
-    case VenueStyle::canyon: return 0.38f;
-    case VenueStyle::ice: return 0.54f;
-    case VenueStyle::fire: return 0.54f;
-  }
-  return 0;
-}
-
-struct AtmosphereScalars {
-  float fogDensity, heightFog, heightFalloff, sunElevation, sunIntensity, godRays, sunDisc, haze, bloom;
-};
-
-AtmosphereScalars atmosphereOf(VenueStyle s) {
-  switch (s) {
-    case VenueStyle::city: return {0.0012f, 0.016f, 0.06f, 0.3f, 0.6f, 0.35f, 3, 0, 1.0f};
-    case VenueStyle::silence: return {0.0014f, 0.022f, 0.05f, 0.4f, 0.5f, 0.2f, 2, 0, 1.2f};
-    case VenueStyle::ocean: return {0.0007f, 0.01f, 0.07f, 0.2f, 1.0f, 0.6f, 5, 0, 0.5f};
-    case VenueStyle::desert: return {0.0009f, 0.014f, 0.06f, 0.17f, 1.1f, 0.7f, 6, 0.45f, 0.5f};
-    case VenueStyle::wind: return {0.0011f, 0.012f, 0.045f, 0.26f, 0.8f, 0.5f, 2.5f, 0.12f, 0.55f};
-    case VenueStyle::port: return {0.0011f, 0.016f, 0.06f, 0.1f, 1.0f, 0.6f, 4, 0, 0.9f};
-    case VenueStyle::canyon: return {0.0009f, 0.014f, 0.06f, 0.13f, 1.1f, 0.75f, 6, 0.3f, 0.55f};
-    case VenueStyle::ice: return {0.0007f, 0.01f, 0.06f, 0.22f, 1.0f, 0.5f, 5, 0, 0.6f};
-    case VenueStyle::fire: return {0.0012f, 0.02f, 0.06f, 0.09f, 0.9f, 0.6f, 4, 1.0f, 1.1f};
-  }
-  return {};
-}
+/** By VenueStyle. The ground fog: sea mist, canyon dust, storm murk, lava smoke… */
+constexpr std::array<AtmosphereScalars, 9> ATMOSPHERES{{
+    {0.0012f, 0.016f, 0.06f, 0.3f, 0.6f, 0.35f, 3, 0, 1.0f, 0.42f},             // city
+    {0.0007f, 0.01f, 0.07f, 0.2f, 1.0f, 0.6f, 5, 0, 0.5f, 0.48f},               // ocean
+    {0.0009f, 0.014f, 0.06f, 0.17f, 1.1f, 0.7f, 6, 0.45f, 0.5f, 0.38f},         // desert
+    {0.0011f, 0.012f, 0.045f, 0.26f, 0.8f, 0.5f, 2.5f, 0.12f, 0.55f, 0.68f},    // wind
+    {0.0014f, 0.022f, 0.05f, 0.4f, 0.5f, 0.2f, 2, 0, 1.2f, 0.58f},              // silence
+    {0.0011f, 0.016f, 0.06f, 0.1f, 1.0f, 0.6f, 4, 0, 0.9f, 0.52f},              // port
+    {0.0009f, 0.014f, 0.06f, 0.13f, 1.1f, 0.75f, 6, 0.3f, 0.55f, 0.38f},        // canyon
+    {0.0007f, 0.01f, 0.06f, 0.22f, 1.0f, 0.5f, 5, 0, 0.6f, 0.54f},              // ice
+    {0.0012f, 0.02f, 0.06f, 0.09f, 0.9f, 0.6f, 4, 1.0f, 1.1f, 0.54f},           // fire
+}};
 
 bool nightStyle(VenueStyle s) {
   return s == VenueStyle::city || s == VenueStyle::silence || s == VenueStyle::port || s == VenueStyle::fire;
@@ -85,7 +63,7 @@ std::vector<uint8_t> pixelTexture(int w, int h, F pixel) {
   return rgba;
 }
 
-// CSS rgb() channel as a canvas fillStyle parses it: clamp, then round half up.
+// Clamp, then round half up.
 uint8_t cssChannel(double v) { return uint8_t(std::floor(std::clamp(v, 0.0, 255.0) + 0.5)); }
 
 /** 64×64 pixel-art lava: dark basalt crust plates split by glowing magma cracks. */
@@ -114,39 +92,9 @@ void paintLava(std::vector<uint8_t>& crust, std::vector<uint8_t>& glow) {
   }
 }
 
-glm::mat4 composeD(const glm::dvec3& p, const glm::dquat& q, const glm::dvec3& s) {
-  glm::dmat4 m(glm::mat3_cast(q));
-  m[0] *= s.x;
-  m[1] *= s.y;
-  m[2] *= s.z;
-  m[3] = glm::dvec4(p, 1.0);
-  return glm::mat4(m);
+glm::mat4 place(const glm::dvec3& position, const glm::dquat& q, const glm::dvec3& scale) {
+  return glm::mat4(composeMatrix(position, q, scale));
 }
-
-glm::dquat yawQuat(double yaw) { return glm::dquat(std::cos(yaw / 2), 0, std::sin(yaw / 2), 0); }
-
-// Quaternion.setFromUnitVectors(vFrom, vTo) (vectors normalized).
-glm::dquat setFromUnitVectors(const glm::dvec3& vFrom, const glm::dvec3& vTo) {
-  double r = glm::dot(vFrom, vTo) + 1;
-  double x, y, z, w;
-  if (r < 2.220446049250313e-16) {
-    r = 0;
-    if (std::abs(vFrom.x) > std::abs(vFrom.z)) {
-      x = -vFrom.y, y = vFrom.x, z = 0, w = r;
-    } else {
-      x = 0, y = -vFrom.z, z = vFrom.y, w = r;
-    }
-  } else {
-    x = vFrom.y * vTo.z - vFrom.z * vTo.y;
-    y = vFrom.z * vTo.x - vFrom.x * vTo.z;
-    z = vFrom.x * vTo.y - vFrom.y * vTo.x;
-    w = r;
-  }
-  const double l = std::sqrt(x * x + y * y + z * z + w * w);
-  return glm::dquat(w / l, x / l, y / l, z / l);
-}
-
-glm::vec3 lerpColor(glm::vec3 a, glm::vec3 b, float t) { return a + (b - a) * t; }
 
 }  // namespace
 
@@ -238,7 +186,6 @@ VenueTheme getVenueTheme(int venueId, int variant) {
 std::vector<NearFlood> nearestFloods(const std::vector<Floodlight>& floods, double x, double z) {
   constexpr size_t LIT = 4;       // pbr.frag MAX_SPOT_LIGHTS, less one for the start signals
   constexpr double RANGE = 450;  // a road pool is a few pixels tall beyond this
-  // ponytail: O(n log n) over <= 16 floodlights per frame, fine as is.
   std::vector<std::pair<double, const Floodlight*>> near;
   for (const Floodlight& f : floods) near.push_back({std::hypot(f.target.x - x, f.target.z - z), &f});
   std::sort(near.begin(), near.end());
@@ -261,7 +208,7 @@ VenueLayout buildVenueLayout(const DecodedTrack& track) {
   const double spanX = (maxTx - minTx + 1) * TILE_WORLD_SIZE;
   const double spanZ = (maxTy - minTy + 1) * TILE_WORLD_SIZE;
   const double floorY = -36;
-  L.centerX = centerX, L.centerZ = centerZ, L.spanX = spanX, L.spanZ = spanZ, L.floorY = floorY;
+  L.centerX = centerX, L.centerZ = centerZ, L.floorY = floorY;
 
   const bool urban = theme.style == VenueStyle::city || theme.style == VenueStyle::silence ||
                      theme.style == VenueStyle::port;
@@ -436,7 +383,7 @@ VenueLayout buildVenueLayout(const DecodedTrack& track) {
     const double px = centerX + std::cos(ang) * dist;
     const double py = 110 + rand() * 220;
     const double pz = centerZ + std::sin(ang) * dist;
-    L.sky.matrices[i] = composeD({px, py, pz}, identity, {sx, sy, sz});
+    L.sky.matrices[i] = place({px, py, pz}, identity, {sx, sy, sz});
   }
 
   // 4. Volumetric light: lamp cones + road light pools, sweeping searchlights, abyss pillars, lava shafts.
@@ -447,10 +394,9 @@ VenueLayout buildVenueLayout(const DecodedTrack& track) {
   if (lampStyle(theme.style)) {
     const std::vector<LampPost> lamps = findLampPosts(track);
     if (!lamps.empty()) {
-      L.hasLamps = true;
       const double poleH = 10;
       const double reach = 3.4;
-      const glm::vec3 lampCol = lerpColor(glow, glm::vec3(1.0f), 0.35f);
+      const glm::vec3 lampCol = glm::mix(glow, glm::vec3(1.0f), 0.35f);
       L.lampHeadColor = lampCol * 4.0f;
       const size_t n = lamps.size();
       L.poles = InstanceData(n), L.arms = InstanceData(n), L.heads = InstanceData(n), L.pools = InstanceData(n);
@@ -462,13 +408,13 @@ VenueLayout buildVenueLayout(const DecodedTrack& track) {
         const double yaw = std::atan2(l.dirX, l.dirZ);
         const double hx = l.x + l.dirX * reach;
         const double hz = l.z + l.dirZ * reach;
-        const glm::dquat q = yawQuat(yaw);
-        L.poles.matrices[i] = composeD({l.x, poleH / 2 - 4, l.z}, q, glm::dvec3(1));
-        L.arms.matrices[i] = composeD({l.x + l.dirX * reach * 0.5, poleH, l.z + l.dirZ * reach * 0.5}, q, glm::dvec3(1));
-        L.heads.matrices[i] = composeD({hx, poleH - 0.3, hz}, q, glm::dvec3(1));
-        L.cones.matrices[i] = composeD({hx, poleH - 0.5, hz}, identity, {3.2, poleH - 0.5, 3.2});
+        const glm::dquat q = glm::angleAxis(yaw, glm::dvec3(0, 1, 0));
+        L.poles.matrices[i] = place({l.x, poleH / 2 - 4, l.z}, q, glm::dvec3(1));
+        L.arms.matrices[i] = place({l.x + l.dirX * reach * 0.5, poleH, l.z + l.dirZ * reach * 0.5}, q, glm::dvec3(1));
+        L.heads.matrices[i] = place({hx, poleH - 0.3, hz}, q, glm::dvec3(1));
+        L.cones.matrices[i] = place({hx, poleH - 0.5, hz}, identity, {3.2, poleH - 0.5, 3.2});
         L.cones.colors[i] = coneCol;
-        L.pools.matrices[i] = composeD({hx, 0.06, hz}, identity, {8, 1, 8});
+        L.pools.matrices[i] = place({hx, 0.06, hz}, identity, {8, 1, 8});
         L.pools.colors[i] = poolCol;
       }
     }
@@ -480,9 +426,8 @@ VenueLayout buildVenueLayout(const DecodedTrack& track) {
   const int floodEvery = 2 * std::max(3, int(jsRound(track.checkpoints.size() / 24.0)));
   const std::vector<LampPost> floods = findLampPosts(track, floodEvery, 16, 1);
   if (!floods.empty()) {
-    L.hasFloods = true;
     const double mastH = 26;
-    const glm::vec3 floodCol = lerpColor(hexColor(0xfff1dc), glow, 0.15f);
+    const glm::vec3 floodCol = glm::mix(hexColor(0xfff1dc), glow, 0.15f);
     L.bulbColor = floodCol * 6.0f;
     const size_t n = floods.size();
     L.masts = InstanceData(n), L.panels = InstanceData(n), L.bulbs = InstanceData(n * 8);
@@ -492,7 +437,7 @@ VenueLayout buildVenueLayout(const DecodedTrack& track) {
     for (size_t i = 0; i < n; i++) {
       const LampPost& f = floods[i];
       const glm::dvec3 target(f.x + f.dirX * f.reach, 0, f.z + f.dirZ * f.reach);
-      L.masts.matrices[i] = composeD({f.x, (mastH + floorY) / 2, f.z}, identity, glm::dvec3(1));
+      L.masts.matrices[i] = place({f.x, (mastH + floorY) / 2, f.z}, identity, glm::dvec3(1));
       // head.lookAt(target): +Z of the panel faces the road (Object3D.lookAt for non-cameras).
       const glm::dvec3 headPos(f.x, mastH + 1.6, f.z);
       glm::dvec3 zAxis = target - headPos;
@@ -522,18 +467,17 @@ VenueLayout buildVenueLayout(const DecodedTrack& track) {
         glm::dvec3 aim = target + side * double((c - 1) * 5) - apex;
         const double len = glm::length(aim);
         aim /= len;
-        const glm::dquat q = setFromUnitVectors(down, aim);
-        L.fcones.matrices[i * 3 + c] = composeD(apex, q, {7, len, 7});
+        const glm::dquat q = quaternionFromUnitVectors(down, aim);
+        L.fcones.matrices[i * 3 + c] = place(apex, q, {7, len, 7});
         L.fcones.colors[i * 3 + c] = coneCol;
       }
-      L.fpools.matrices[i] = composeD({target.x, 0.05, target.z}, identity, {30, 1, 30});
+      L.fpools.matrices[i] = place({target.x, 0.05, target.z}, identity, {30, 1, 30});
       L.fpools.colors[i] = poolCol;
       L.floodlights.push_back({glm::vec3(headPos), glm::vec3(target)});
     }
   }
 
   if ((theme.style == VenueStyle::city || theme.style == VenueStyle::port) && !glowItems.empty()) {
-    L.hasSearchlights = true;
     const size_t n = std::min<size_t>(14, glowItems.size());
     for (size_t i = 0; i < n; i++) {
       const LandmarkPlacement& p = *glowItems[size_t(std::floor(rand() * glowItems.size()))];
@@ -547,12 +491,11 @@ VenueLayout buildVenueLayout(const DecodedTrack& track) {
       L.sweeps.push_back(s);
     }
     L.searchlights = InstanceData(n);
-    const glm::vec3 col = lerpColor(glow, glm::vec3(1.0f), 0.6f) * 0.28f;
+    const glm::vec3 col = glm::mix(glow, glm::vec3(1.0f), 0.6f) * 0.28f;
     for (size_t i = 0; i < n; i++) L.searchlights.colors[i] = col;
   }
 
   if (theme.style == VenueStyle::silence || theme.style == VenueStyle::fire) {
-    L.hasStaticBeams = true;
     const bool isFire = theme.style == VenueStyle::fire;
     const int n = isFire ? 34 : 14;
     L.staticBeams = InstanceData(n);
@@ -564,7 +507,7 @@ VenueLayout buildVenueLayout(const DecodedTrack& track) {
       if (isNearTrack(wx, wz, 4)) continue;
       const double r = isFire ? 5 + rand() * 9 : 7 + rand() * 5;
       const double h = isFire ? 45 + rand() * 75 : 420;
-      L.staticBeams.matrices[placed] = composeD({wx, floorY, wz}, flipUp, {r, h, r});
+      L.staticBeams.matrices[placed] = place({wx, floorY, wz}, flipUp, {r, h, r});
       L.staticBeams.colors[placed] = col;
       placed++;
     }
@@ -575,22 +518,18 @@ VenueLayout buildVenueLayout(const DecodedTrack& track) {
 
   const glm::vec3 skyColor = hexColor(theme.sky);
   const glm::vec3 fog = hexColor(theme.fog);
-  const AtmosphereScalars s = atmosphereOf(theme.style);
   VenueAtmosphere& a = L.atmosphere;
-  a.fogDensity = s.fogDensity, a.heightFog = s.heightFog, a.heightFalloff = s.heightFalloff;
-  a.sunElevation = s.sunElevation, a.sunIntensity = s.sunIntensity, a.godRays = s.godRays;
-  a.sunDisc = s.sunDisc, a.haze = s.haze, a.bloom = s.bloom;
+  static_cast<AtmosphereScalars&>(a) = ATMOSPHERES[size_t(theme.style)];
   a.skyTop = skyColor * (isNight ? 0.45f : 0.6f);
   a.skyHorizon = isNight ? fog : fog * 1.15f;
   a.fogColor = fog;
   a.heightFogColor = theme.style == VenueStyle::fire ? hexColor(0xff5a1a) * 0.3f
-                     : isNight                       ? lerpColor(fog, glow, 0.12f)
+                     : isNight                       ? glm::mix(fog, glow, 0.12f)
                                                      : fog;
-  a.groundFog = groundFogOf(theme.style);
   a.groundFogColor = theme.style == VenueStyle::fire ? glm::vec3(0.28f, 0.08f, 0.03f)
-                     : isNight ? lerpColor(hexColor(theme.ambient), fog, 0.25f) * 0.75f + glow * 0.11f
+                     : isNight ? glm::mix(hexColor(theme.ambient), fog, 0.25f) * 0.75f + glow * 0.11f
                      : theme.style == VenueStyle::wind ? hexColor(0x9ec8d8) * 0.74f
-                                                       : lerpColor(fog, hexColor(theme.sun), 0.12f) * 0.72f;
+                                                       : glm::mix(fog, hexColor(theme.sun), 0.12f) * 0.72f;
   a.volumeHaze = isNight ? 0.024f : 0.009f;
   a.windyFog = theme.style == VenueStyle::wind;
 
@@ -603,7 +542,6 @@ VenueLayout buildVenueLayout(const DecodedTrack& track) {
   }
 
   L.skyColor = skyColor;
-  L.fogColor = fog;
   L.sunColor = hexColor(theme.sun);
   L.ambientColor = hexColor(theme.ambient);
   L.groundColor = theme.style == VenueStyle::fire ? glow * 0.8f : hexColor(theme.floorAccent);
@@ -624,22 +562,22 @@ void VenueLayout::update(double timeSec, double x, double z) {
     floorUvOffset.x = std::fmod(timeSec * 0.012, 1.0);
     floorEmissiveIntensity = float(2.6 + std::sin(timeSec * 2.1) * 0.5 + std::sin(timeSec * 7.3) * 0.2);
     glowMatColor = glm::vec3(floorEmissiveIntensity / 2.6f);
-    if (hasStaticBeams)
+    if (staticBeams.count)
       staticMat.uIntensity = float(0.8 + std::sin(timeSec * 5.1) * 0.12 + std::sin(timeSec * 13.7) * 0.08);
   } else if (urban) {
     const double pulse = 0.78 + std::sin(timeSec * 2.5) * 0.22;
     glowMatColor = glm::vec3(float(pulse));
-    if (hasStaticBeams) staticMat.uIntensity = float(0.7 + std::sin(timeSec * 0.9) * 0.3);
+    if (staticBeams.count) staticMat.uIntensity = float(0.7 + std::sin(timeSec * 0.9) * 0.3);
   }
-  if (hasSearchlights) {
+  if (searchlights.count) {
     const glm::dvec3 sweepScale(9, 420, 9);
     for (size_t i = 0; i < sweeps.size(); i++) {
       const Sweep& s = sweeps[i];
       const double a = s.phase + timeSec * s.speed;
       const double tilt = s.tilt + std::sin(timeSec * 0.31 + s.phase) * 0.12;
       const glm::dvec3 sweepDir(std::sin(tilt) * std::cos(a), std::cos(tilt), std::sin(tilt) * std::sin(a));
-      const glm::dquat q = setFromUnitVectors(glm::dvec3(0, -1, 0), sweepDir);
-      searchlights.matrices[i] = composeD({s.x, s.y, s.z}, q, sweepScale);
+      const glm::dquat q = quaternionFromUnitVectors(glm::dvec3(0, -1, 0), sweepDir);
+      searchlights.matrices[i] = place({s.x, s.y, s.z}, q, sweepScale);
     }
   }
 }
@@ -664,7 +602,7 @@ HorizonBeam VenueLayout::skullBeam(const glm::vec3& camera) const {
 // --- GPU side ------------------------------------------------------------------------------------
 
 namespace {
-SDL_GPUSampler* pixelSampler(gfx::Device& dev, bool repeat) {
+PixelSampler pixelSampler(gfx::Device& dev, bool repeat) {
   // three: magFilter Nearest, minFilter LinearMipmapLinear (pixelTexture), mipmaps generated.
   SDL_GPUSamplerCreateInfo info{};
   info.mag_filter = SDL_GPU_FILTER_NEAREST;
@@ -674,18 +612,14 @@ SDL_GPUSampler* pixelSampler(gfx::Device& dev, bool repeat) {
       repeat ? SDL_GPU_SAMPLERADDRESSMODE_REPEAT : SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
   info.min_lod = 0;
   info.max_lod = 1000;
-  return SDL_CreateGPUSampler(dev.gpu, &info);
+  return {dev.gpu, SDL_CreateGPUSampler(dev.gpu, &info)};
 }
 
-std::optional<gfx::InstancedMesh> makeInstanced(gfx::Device& dev, const gfx::Geometry& geo, const InstanceData& d) {
-  std::optional<gfx::InstancedMesh> m;
-  m.emplace(dev, geo, uint32_t(d.matrices.size()));
-  for (size_t i = 0; i < d.matrices.size(); i++) {
-    m->setMatrixAt(uint32_t(i), d.matrices[i]);
-    m->setColorAt(uint32_t(i), d.colors[i]);
-  }
-  m->count = d.count;
-  m->upload();
+// Frees the CPU copy of the instances, unless they move.
+std::optional<gfx::InstancedMesh> makeInstanced(gfx::Device& dev, const gfx::Geometry& geo, InstanceData& d, bool moving = false) {
+  std::optional<gfx::InstancedMesh> m(std::in_place, dev, geo, d.count);
+  m->upload(std::span(d.matrices).first(d.count), std::span(d.colors).first(d.count));
+  if (!moving) d.matrices = {}, d.colors = {};
   return m;
 }
 }  // namespace
@@ -698,7 +632,7 @@ VenueEnvironment::VenueEnvironment(gfx::Device& dev, VenueLayout layout) : Venue
 
   floorTex_ = Texture::rgba8(dev, 8, 8, floorPixels.data(), true, false, true);
   floorMat_.map = &floorTex_;
-  floorMat_.mapSampler = pixelRepeat_;
+  floorMat_.mapSampler = pixelRepeat_.get();
   floorMat_.roughness = floorRoughness;
   floorMat_.metalness = floorMetalness;
   if (style == VenueStyle::fire) {
@@ -715,7 +649,7 @@ VenueEnvironment::VenueEnvironment(gfx::Device& dev, VenueLayout layout) : Venue
   {
     Geometry g = floorGeo_;
     for (glm::vec2& uv : g.uvs) uv = uv * 90.0f;  // floorTex.repeat.set(90, 90)
-    floor_ = Mesh(dev, g);
+    floor_ = Mesh(dev, g, false);
   }
 
   const Geometry boxGeo = boxGeometry(1, 1, 1);
@@ -726,7 +660,7 @@ VenueEnvironment::VenueEnvironment(gfx::Device& dev, VenueLayout layout) : Venue
     propMat_.emissiveMap = &windowsTex_;
     propMat_.emissive = hexColor(0xffffff);
     propMat_.emissiveIntensity = propEmissiveIntensity;
-    propMat_.mapSampler = pixelClamp_;
+    propMat_.mapSampler = pixelClamp_.get();
   }
   glowMat_.color = glowMatColor;
   props_ = makeInstanced(dev, boxGeo, props);
@@ -749,7 +683,7 @@ VenueEnvironment::VenueEnvironment(gfx::Device& dev, VenueLayout layout) : Venue
   });
   claddingTex_ = Texture::rgba8(dev, 32, 32, cladding.data(), true, false, true);
   trimMat_.map = &claddingTex_;
-  trimMat_.mapSampler = pixelClamp_;
+  trimMat_.mapSampler = pixelClamp_.get();
   if (style == VenueStyle::fire) {
     trimMat_.emissiveMap = &lavaGlowTex_;
     trimMat_.emissive = hexColor(0xff6a22);
@@ -758,7 +692,7 @@ VenueEnvironment::VenueEnvironment(gfx::Device& dev, VenueLayout layout) : Venue
   glowCaps_ = makeInstanced(dev, boxGeo, glowCaps);
 
   if (!horizon.positions.empty()) {
-    horizon_.emplace(dev, horizon);
+    horizon_.emplace(dev, horizon, false);
     horizon = {};  // the static mesh is never re-uploaded
   } else {
     skyMat_.color = skyMatColor;
@@ -770,7 +704,7 @@ VenueEnvironment::VenueEnvironment(gfx::Device& dev, VenueLayout layout) : Venue
 
   const Geometry beamGeo = createBeamGeometry();
   const Geometry poolGeo = planeGeometry(1, 1).rotateX(float(-PI / 2));
-  if (hasLamps) {
+  if (poles.count) {
     const double poleH = 10, reach = 3.4;
     poleMat_.color = hexColor(0x2b3140);
     poleMat_.roughness = 0.35f;
@@ -782,7 +716,7 @@ VenueEnvironment::VenueEnvironment(gfx::Device& dev, VenueLayout layout) : Venue
     pools_ = makeInstanced(dev, poolGeo, pools);
     cones_ = makeInstanced(dev, beamGeo, cones);
   }
-  if (hasFloods) {
+  if (masts.count) {
     const double mastH = 26;
     mastMat_.color = hexColor(0x3a4152);
     mastMat_.roughness = 0.45f;
@@ -794,16 +728,10 @@ VenueEnvironment::VenueEnvironment(gfx::Device& dev, VenueLayout layout) : Venue
     fpools_ = makeInstanced(dev, poolGeo, fpools);
     fcones_ = makeInstanced(dev, beamGeo, fcones);
   }
-  if (hasSearchlights) searchlights_ = makeInstanced(dev, beamGeo, searchlights);
-  if (hasStaticBeams) staticBeams_ = makeInstanced(dev, beamGeo, staticBeams);
+  if (searchlights.count) searchlights_ = makeInstanced(dev, beamGeo, searchlights, true);
+  if (staticBeams.count) staticBeams_ = makeInstanced(dev, beamGeo, staticBeams);
 
   motion_.emplace(dev, boxGeo, uint32_t(motion->matrices.size()));
-  motion_->count = 0;
-}
-
-VenueEnvironment::~VenueEnvironment() {
-  if (pixelRepeat_) SDL_ReleaseGPUSampler(dev_->gpu, pixelRepeat_);
-  if (pixelClamp_) SDL_ReleaseGPUSampler(dev_->gpu, pixelClamp_);
 }
 
 void VenueEnvironment::uploadFloorUvs() {
@@ -820,15 +748,9 @@ void VenueEnvironment::update(double timeSec, double x, double z) {
   floorMat_.emissiveIntensity = floorEmissiveIntensity;
   if (style == VenueStyle::fire) trimMat_.emissiveIntensity = 0.28f * floorEmissiveIntensity;
   glowMat_.color = glowMatColor;
-  for (uint32_t i = 0; i < motion->count; i++) motion_->setMatrixAt(i, motion->matrices[i]);
-  if (motion->colorsDirty)
-    for (uint32_t i = 0; i < motion->count; i++) motion_->setColorAt(i, motion->colors[i]);
-  motion_->count = motion->count;
-  motion_->upload();
-  if (searchlights_) {
-    for (size_t i = 0; i < sweeps.size(); i++) searchlights_->setMatrixAt(uint32_t(i), searchlights.matrices[i]);
-    searchlights_->upload();
-  }
+  motion_->upload(std::span(motion->matrices).first(motion->count),
+                  std::span(motion->colors).first(motion->colorsDirty ? motion->count : 0));
+  if (searchlights_) searchlights_->upload(searchlights.matrices);
 }
 
 void VenueEnvironment::drawShadowCasters(gfx::Pass& pass, const gfx::RenderTarget& target,
@@ -842,8 +764,8 @@ void VenueEnvironment::drawOpaque(gfx::Pass& pass, const gfx::RenderTarget& targ
   const glm::mat4 I(1.0f);
   renderer.draw(pass, target, floor_, I, floorMat_);
   renderer.draw(pass, target, *props_, I, propMat_);
-  if (trim.count) renderer.draw(pass, target, *trim_, I, trimMat_);
-  if (glowCaps.count > 0) renderer.draw(pass, target, *glowCaps_, I, glowMat_);
+  renderer.draw(pass, target, *trim_, I, trimMat_);
+  renderer.draw(pass, target, *glowCaps_, I, glowMat_);
   if (poles_) {
     renderer.draw(pass, target, *poles_, I, poleMat_);
     renderer.draw(pass, target, *arms_, I, poleMat_);
@@ -879,11 +801,11 @@ void VenueEnvironment::drawTransparent(gfx::Pass& pass, const gfx::RenderTarget&
     renderer.draw(pass, target, *sky_, skyModel, skyMat_);
   }
   if (pools_) {
-    beams_.drawPools(pass, target, *pools_, poolMat);
+    beams_.drawPools(pass, target, *pools_);
     beams_.drawBeams(pass, target, *cones_, coneMat);
   }
   if (fpools_) {
-    beams_.drawPools(pass, target, *fpools_, floodPoolMat);
+    beams_.drawPools(pass, target, *fpools_);
     beams_.drawBeams(pass, target, *fcones_, fconeMat);
   }
   if (searchlights_) beams_.drawBeams(pass, target, *searchlights_, searchMat);

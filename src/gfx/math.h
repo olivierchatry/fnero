@@ -4,8 +4,7 @@
 // Contract:
 // - hexColor(0xRRGGBB) = THREE.Color(hex): the hex is sRGB, the result is linear (three's working
 //   colour space). Vertex colours / setColorAt values are already linear and pass through unchanged.
-// - compose(position, quaternion, scale) = Matrix4.compose; eulerXYZ(x, y, z) = Quaternion from
-//   Euler(x, y, z, 'XYZ') (what `dummy.rotation.set()` feeds).
+// - compose(position, quaternion, scale) = Matrix4.compose.
 // - Camera = PerspectiveCamera(fov in degrees, aspect, near, far) or, with makeOrthographic(),
 //   OrthographicCamera. Call updateProjectionMatrix() after changing fov/aspect/near/far and
 //   updateMatrixWorld() after moving it. lookAt() orients -Z toward the target using `up`.
@@ -20,7 +19,6 @@ namespace fnero::gfx {
 glm::vec3 hexColor(uint32_t hex);
 glm::vec3 srgbToLinear(glm::vec3 srgb);
 glm::mat4 compose(const glm::vec3& position, const glm::quat& quaternion, const glm::vec3& scale);
-glm::quat eulerXYZ(float x, float y, float z);
 
 class Camera {
  public:

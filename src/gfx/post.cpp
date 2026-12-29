@@ -7,7 +7,6 @@
 #include "shaders/bloom_composite_frag.h"
 #include "shaders/bloom_highpass_frag.h"
 #include "shaders/copy_frag.h"
-#include "shaders/fullscreen_vert.h"
 #include "shaders/tonemap_frag.h"
 
 namespace fnero::gfx {
@@ -16,20 +15,6 @@ namespace {
 
 constexpr int kKernelSizeArray[Bloom::nMips] = {6, 10, 14, 18, 22};
 constexpr float kBloomFactors[Bloom::nMips] = {1.0f, 0.8f, 0.6f, 0.4f, 0.2f};
-
-PipelineDesc fullscreenPipeline(ShaderSource frag, SDL_GPUTextureFormat format, Blending blending = Blending::none) {
-  PipelineDesc d;
-  d.vert = FNERO_SHADER(fullscreen_vert);
-  d.frag = frag;
-  d.vertexInput = VertexInput::none;
-  d.depthTest = d.depthWrite = false;
-  d.side = Side::double_side;
-  d.colorFormat = format;
-  d.depthFormat = SDL_GPU_TEXTUREFORMAT_INVALID;
-  d.blending = blending;
-  d.premultipliedAlpha = true;
-  return d;
-}
 
 struct BlurUniforms {
   glm::vec4 invSizeDirection;
@@ -41,7 +26,6 @@ struct BlurUniforms {
 struct CompositeUniforms {
   glm::vec4 params;  // bloomStrength, bloomRadius, bloomFactors[4]
   glm::vec4 bloomFactors;
-  glm::vec4 bloomTintColors[Bloom::nMips];
 };
 
 // UnrealBloomPass._getSeparableBlurMaterial(kernelRadius)
@@ -73,9 +57,10 @@ Bloom::Bloom(Device& dev, uint32_t width, uint32_t height, float strength_, floa
       radius(radius_),
       threshold(threshold_),
       dev_(&dev),
-      highPass_(dev, fullscreenPipeline(FNERO_SHADER(bloom_highpass_frag), kHdrFormat)),
-      blur_(dev, fullscreenPipeline(FNERO_SHADER(bloom_blur_frag), kHdrFormat)),
-      composite_(dev, fullscreenPipeline(FNERO_SHADER(bloom_composite_frag), kHdrFormat)) {
+      highPass_(dev, fullscreenPipeline(FNERO_SHADER(bloom_highpass_frag))),
+      blur_(dev, fullscreenPipeline(FNERO_SHADER(bloom_blur_frag))),
+      composite_(dev, fullscreenPipeline(FNERO_SHADER(bloom_composite_frag))),
+      blend_(dev, fullscreenPipeline(FNERO_SHADER(copy_frag), kHdrFormat, Blending::additive)) {
   renderTargetBright = RenderTarget(dev, {1, 1});
   for (int i = 0; i < nMips; i++) {
     renderTargetsHorizontal[i] = RenderTarget(dev, {1, 1});
@@ -98,9 +83,8 @@ void Bloom::setSize(uint32_t width, uint32_t height) {
 void Bloom::render(RenderTarget& readBuffer) {
   Device& dev = *dev_;
   SDL_GPUSampler* linear = dev.sampler(Filter::linear, Wrap::clamp);
-  const glm::vec4 clearColor(0.0f);
   {
-    Pass pass(dev, renderTargetBright, {clearColor});
+    Pass pass(dev, renderTargetBright);
     pass.bind(highPass_);
     pass.fragmentUniforms(1, glm::vec4(threshold, 0.01f, 0, 0));  // smoothWidth 0.01
     pass.fragmentTextures({{&readBuffer.color, linear}});
@@ -114,7 +98,7 @@ void Bloom::render(RenderTarget& readBuffer) {
       RenderTarget& out = dir == 0 ? renderTargetsHorizontal[i] : renderTargetsVertical[i];
       const Texture& src = dir == 0 ? input->color : renderTargetsHorizontal[i].color;
       u.invSizeDirection = {invSize.x, invSize.y, dir == 0 ? 1.0f : 0.0f, dir == 0 ? 0.0f : 1.0f};
-      Pass pass(dev, out, {clearColor});
+      Pass pass(dev, out);
       pass.bind(blur_);
       pass.fragmentUniforms(1, u);
       pass.fragmentTextures({{&src, linear}});
@@ -126,8 +110,7 @@ void Bloom::render(RenderTarget& readBuffer) {
     CompositeUniforms u;
     u.params = {strength, radius, kBloomFactors[4], 0};
     u.bloomFactors = {kBloomFactors[0], kBloomFactors[1], kBloomFactors[2], kBloomFactors[3]};
-    for (int i = 0; i < nMips; i++) u.bloomTintColors[i] = glm::vec4(bloomTintColors[i], 0);
-    Pass pass(dev, renderTargetsHorizontal[0], {clearColor});
+    Pass pass(dev, renderTargetsHorizontal[0]);
     pass.bind(composite_);
     pass.fragmentUniforms(1, u);
     pass.fragmentTextures({{&renderTargetsVertical[0].color, linear},
@@ -137,13 +120,8 @@ void Bloom::render(RenderTarget& readBuffer) {
                            {&renderTargetsVertical[4].color, linear}});
     pass.drawFullscreen();
   }
-  if (!blend_ || compositeFormat_ != readBuffer.desc().color) {
-    compositeFormat_ = readBuffer.desc().color;
-    blend_ = Pipeline(dev, fullscreenPipeline(FNERO_SHADER(copy_frag), compositeFormat_, Blending::additive));
-  }
-  Pass pass(dev, readBuffer.color.get(), readBuffer.width(), readBuffer.height());
+  Pass pass(dev, readBuffer.color.get(), readBuffer.width(), readBuffer.height(), SDL_GPU_LOADOP_LOAD);
   pass.bind(blend_);
-  pass.fragmentUniforms(1, glm::vec4(1.0f, 0, 0, 0));
   pass.fragmentTextures({{&renderTargetsHorizontal[0].color, linear}});
   pass.drawFullscreen();
 }
@@ -153,7 +131,6 @@ OutputPass::OutputPass(Device& dev, SDL_GPUTextureFormat targetFormat)
 
 void OutputPass::render(Pass& pass, const Texture& hdr) {
   pass.bind(pipeline_);
-  pass.fragmentUniforms(1, glm::vec4(toneMappingExposure, toneMapping ? 1.0f : 0.0f, unpremultiply ? 1.0f : 0.0f, 0));
   pass.fragmentTextures({{&hdr, dev_->sampler(Filter::linear, Wrap::clamp)}});
   pass.drawFullscreen();
 }

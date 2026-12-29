@@ -1,12 +1,7 @@
 #pragma once
-// Port of src/render/voxelParticles.ts.
-//
-// - VoxelParticleSystem (pure logic, no GPU): particle state plus the InstancedMesh's CPU data
-//   (instanceMatrix as Float32 mat4s, instanceColor) exactly as the TS writes it.
-// - VoxelParticleMesh (GPU): THREE.InstancedMesh(BoxGeometry(1,1,1), MeshBasicMaterial(white),
-//   MAX_PARTICLES); upload() streams whatever the system flagged `needsUpdate`, draw() renders it in
-//   the opaque pass (frustumCulled = false).
-// Math.random is a per-system std::mt19937 with a fixed seed (reproducible tests and captures).
+// - VoxelParticleSystem (pure logic, no GPU): sparks, dust and debris, with their instance data.
+// - VoxelParticleMesh (GPU): draws them as unlit cubes in the opaque pass.
+// The random numbers come from a fixed seed: reproducible tests and captures.
 #include <cstdint>
 #include <glm/glm.hpp>
 #include <random>
@@ -45,11 +40,9 @@ class VoxelParticleSystem {
   /** view: velocity of what the camera follows; the sparks streak against it. eye: none in the face. */
   void update(double dt, Carry view = STILL, const glm::dvec3& eye = glm::dvec3(1e9));
 
-  // mesh.getMatrixAt / the instance attributes.
-  const glm::mat4& getMatrixAt(int index) const { return instanceMatrix[index]; }
-  std::vector<glm::mat4> instanceMatrix;
-  std::vector<glm::vec3> instanceColor;
-  bool matrixNeedsUpdate = false, colorNeedsUpdate = false;
+  // Instance data of the particles alive after the last update().
+  std::vector<glm::mat4> matrices;
+  std::vector<glm::vec3> colors;
 
  private:
   struct VoxelParticle {
@@ -69,7 +62,6 @@ class VoxelParticleSystem {
   double random();  // Math.random()
 
   std::vector<VoxelParticle> particles;
-  Object3D dummy;
   int cursor = 0;
   std::mt19937_64 rng{0x5eed};
 };
@@ -78,8 +70,7 @@ class VoxelParticleMesh {
  public:
   VoxelParticleMesh() = default;
   explicit VoxelParticleMesh(gfx::Device& dev);
-  // Outside passes: uploads the instance data the system flagged and clears the flags.
-  void upload(VoxelParticleSystem& system);
+  void upload(const VoxelParticleSystem& system);  // outside passes
   void draw(gfx::Pass& pass, const gfx::RenderTarget& target, gfx::MeshRenderer& renderer) const;
 
   gfx::InstancedMesh mesh;

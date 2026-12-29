@@ -1,5 +1,4 @@
 #pragma once
-// Port of src/engine/course.ts.
 #include <array>
 #include <cstdint>
 
@@ -33,7 +32,7 @@ struct PlayerCourse {
 // $DD1E, $E5CD and $E679. The wall and the standings use the same gate.
 // A bearing survives a gate change and is only refreshed when testing the
 // direction of travel. Near the start line the test runs every tick.
-// Returns p.course (the same object TS returns).
+// Returns p.course.
 PlayerCourse& advancePlayerCourse(RacerState& p, const DecodedTrack& track, const FZeroRomData& rom);
 
 }  // namespace fnero

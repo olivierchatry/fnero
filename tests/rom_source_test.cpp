@@ -1,4 +1,4 @@
-// C++ only (final review): ROM lookup order (gemini 8) and the file dialog inbox (codex 7).
+// ROM lookup order and the file dialog inbox (game/rom_source.h).
 #include <doctest/doctest.h>
 
 #include <filesystem>
@@ -16,7 +16,6 @@ TEST_CASE("looks for the ROM: argument, FNERO_ROM, ./rom, next to the executable
   const std::vector<RomCandidate> all = romCandidates("/x/my.sfc", "/env/e.smc", "/app/bin/", "/src/public/rom/d.sfc");
   REQUIRE(all.size() == 5);
   CHECK(all[0].path == "/x/my.sfc");
-  CHECK(all[0].label == "my.sfc");
   CHECK(all[0].explicitChoice);
   CHECK(all[1].path == "/env/e.smc");
   CHECK(all[1].explicitChoice);
@@ -24,7 +23,6 @@ TEST_CASE("looks for the ROM: argument, FNERO_ROM, ./rom, next to the executable
   CHECK_FALSE(all[2].explicitChoice);
   CHECK(all[3].path == "/app/bin/rom/F-Zero (Europe).sfc");
   CHECK(all[4].path == "/src/public/rom/d.sfc");
-  CHECK(all[4].label == "EUROPE PAL");
 
   const std::vector<RomCandidate> none = romCandidates("", nullptr, "", "");
   REQUIRE(none.size() == 1);

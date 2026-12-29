@@ -56,6 +56,7 @@ The European ROM defaults to **50 Hz PAL**. The menu also offers 60 Hz, which ru
 | `src/rom`, `src/engine` | ROM parser and race simulation |
 | `src/render`, `src/gfx`, `shaders` | Voxel renderer, SDL_GPU layer and GLSL shaders (compiled to SPIR-V and Metal at build time, and WGSL for the browser) |
 | `src/audio`, `third_party/spc` | Sound driver and SPC700 emulator |
+| `web` | Page of the browser version |
 | `src/tools`, `tests`, `cmake`, `assets` | VOX exporter, tests, build scripts, fonts and icon |
 
 ## Controls
@@ -78,7 +79,7 @@ The European ROM defaults to **50 Hz PAL**. The menu also offers 60 Hz, which ru
 ## Cartridge data and verification
 
 - The parser decodes all 15 tracks, including variant patches, alternate routes and the writable tile rows used for minefields.
-- The [sprite decoder](src/rom/machine_sprites.cpp) reads 13 full-size views of each playable machine from banks `$08–$0B`. The [hull generator](src/rom/sprite_hull.cpp) combines their silhouettes, samples the cartridge colors and locates thrusters in the rear view. The showroom and races draw them at double resolution; collisions and the MagicaVoxel exporter use the original grid. Editing an exported file leaves the game unchanged.
+- The [sprite decoder](src/rom/machine_sprites.cpp) reads 13 full-size views of each playable machine from banks `$08–$0B`. The [hull generator](src/rom/sprite_hull.cpp) combines their silhouettes, samples the cartridge colors and locates thrusters in the rear view. Races draw them at double resolution; collisions and the MagicaVoxel exporter use the original grid. Editing an exported file leaves the game unchanged.
 - Music and effects use the sound driver and samples in the loaded ROM. The [SPC700 and DSP emulator](third_party/spc/README.md) runs on SDL's audio thread. The game sends engine, impact and race cues to the driver. Rank changes must settle before they trigger a chime.
 - The four machines use separate acceleration, speed, steering, grip, damage and recharge tables. [Player tests](tests/physics_reference_test.cpp) compare 11,496 frames with Snes9x recordings. They cover controlled road inputs and a continuous run with each machine.
 - [Wall collisions](src/engine/wall_collision.cpp) use the tile under the machine before movement. The inner rail scrapes, the outer rail redirects momentum, and sustained contact changes the rebound angle. The [PAL regression tests](tests/wall_collision_test.cpp) cover all four player machines, a CPU impact, and 442 controlled impacts across 15 courses. They compare 46,753 ticks in total, including the Mute City I Grand Prix run from launch through the fatal hit.

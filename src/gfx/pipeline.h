@@ -6,7 +6,7 @@
 //     #include "shaders/beam_frag.h"   ->   FNERO_SHADER(beam_frag)
 //   Resource counts (samplers, uniform blocks, storage resources, compute workgroup size) are read
 //   from the generated MSL, so shaders only follow the slot rules documented in shaders/common.glsl.
-// - PipelineDesc mirrors the ShaderMaterial fields the TS sets: blending (+ premultipliedAlpha),
+// - PipelineDesc has the fields of a ShaderMaterial: blending (+ premultipliedAlpha),
 //   depthTest, depthWrite, side, polygonOffset{Factor,Units}. Default depth compare is LessEqual,
 //   front faces are counter-clockwise, like three.
 //   Blending follows WebGLState.setBlending: normal = SRC_ALPHA, 1-SRC_ALPHA (premultiplied: ONE, ...),
@@ -14,8 +14,9 @@
 //   when transparent, so pass Blending::none for opaque ones.
 // - vertexInput selects the vertex layout: mesh (gfx::Mesh attributes 0-3), instanced (+ 4-8, see
 //   InstancedMesh) or none (fullscreen / procedural, gl_VertexIndex only).
-// - target(rt) copies the colour/depth formats and sample count of the RenderTarget the pipeline
-//   draws into; a pipeline only works with targets of the same formats.
+// - target(rt) copies the colour/depth formats of the RenderTarget the pipeline draws into; a pipeline
+//   only works with targets of the same formats.
+// - fullscreenPipeline(frag) is the state of every Pass::drawFullscreen(): no vertex buffer, depth or culling.
 #include <SDL3/SDL.h>
 
 #include <cstddef>
@@ -46,11 +47,11 @@ struct PipelineDesc {
   float polygonOffsetFactor = 0, polygonOffsetUnits = 0;
   SDL_GPUTextureFormat colorFormat = kHdrFormat;   // INVALID: no colour target (shadow depth)
   SDL_GPUTextureFormat depthFormat = kDepthFormat; // INVALID: no depth attachment
-  SDL_GPUSampleCount samples = SDL_GPU_SAMPLECOUNT_1;
-  SDL_GPUPrimitiveType primitive = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
 
   PipelineDesc& target(const RenderTarget& rt);
 };
+PipelineDesc fullscreenPipeline(ShaderSource frag, SDL_GPUTextureFormat color = kHdrFormat,
+                                Blending blending = Blending::none);  // premultiplied
 
 class Pipeline {
  public:

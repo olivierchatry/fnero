@@ -23,11 +23,6 @@ glm::mat4 compose(const glm::vec3& position, const glm::quat& quaternion, const 
   return m;
 }
 
-glm::quat eulerXYZ(float x, float y, float z) {
-  return glm::angleAxis(x, glm::vec3(1, 0, 0)) * glm::angleAxis(y, glm::vec3(0, 1, 0)) *
-         glm::angleAxis(z, glm::vec3(0, 0, 1));
-}
-
 Camera::Camera(float fov_, float aspect_, float near_, float far_) : fov(fov_), aspect(aspect_), near(near_), far(far_) {
   updateProjectionMatrix();
 }

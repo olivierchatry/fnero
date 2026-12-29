@@ -10,8 +10,7 @@
 namespace fnero {
 namespace {
 
-// Index for TS `checkpoints[(gate + n) % n]`. A gate below -n would read
-// `undefined` there and throw; wrap it instead of reading out of bounds.
+// A gate is negative before the start line.
 int32_t wrapIndex(int32_t gate, int32_t n) { return ((gate % n) + n) % n; }
 
 }  // namespace

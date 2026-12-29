@@ -1,5 +1,4 @@
 #pragma once
-// Port of src/rom/machineSprites.ts.
 #include <array>
 #include <cstdint>
 #include <span>

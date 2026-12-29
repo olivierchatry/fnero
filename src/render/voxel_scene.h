@@ -1,22 +1,17 @@
 #pragma once
-// Port of src/render/voxelScene.ts: the race scene (voxel track, venue, hovercraft rigs, particles,
-// fog fluid, lights, IBL), the three cameras, interpolation between simulation ticks, and the frame
-// through PostFx.
+// The race scene (voxel track, venue, hovercraft rigs, particles, fog fluid, lights, IBL), the three
+// cameras, interpolation between simulation ticks, and the frame through PostFx.
 //
 // Contract:
-// - FZeroVoxelScene(dev, width, height) = new FZeroVoxelScene(container): width/height are drawing-
-//   buffer pixels (the TS renderer's size times its pixel ratio, min(devicePixelRatio, 1.5)).
+// - FZeroVoxelScene(dev, width, height): in drawing-buffer pixels.
 // - loadRaceSession(session) keeps references into `session` (its racers vector for RacePoses, its
 //   track): the session must stay at a stable address (hold it in a unique_ptr) until the next
-//   loadRaceSession. Like the TS it renders one frame to snap the camera.
-// - syncSession() runs the TS frame (events, emissive animation, rigs, particles, fog, lights,
+//   loadRaceSession. It renders one frame to snap the camera.
+// - syncSession() updates everything for a frame (events, emissive animation, rigs, particles, fog, lights,
 //   camera) and then records every GPU pass of the frame into Device::cmd(): shadow map, the HDR
 //   scene pass, and PostFx down to output() (tone-mapped, sRGB, the swapchain format). Call it
-//   outside any open gfx::Pass. When the TS loop skips syncSession (paused), output() keeps the
-//   previous frame, like the untouched WebGL canvas.
+//   outside any open gfx::Pass. Without it (paused), output() keeps the previous frame.
 // - beforeTick() before every stepRaceSession (pose history for interpolation).
-#include <SDL3/SDL.h>
-
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -40,13 +35,10 @@
 namespace fnero {
 
 enum class CameraMode { chase, classic, cockpit };
-/** cameraMode.toUpperCase() for the HUD pill. */
-const char* cameraModeLabel(CameraMode mode);
 
 class FZeroVoxelScene {
  public:
   FZeroVoxelScene(gfx::Device& dev, uint32_t width, uint32_t height);
-  ~FZeroVoxelScene();
   FZeroVoxelScene(const FZeroVoxelScene&) = delete;
   FZeroVoxelScene& operator=(const FZeroVoxelScene&) = delete;
 
@@ -70,12 +62,10 @@ class FZeroVoxelScene {
   gfx::RenderTarget& output() { return output_; }
   // For checks: the HDR target after atmosphere + bloom, and the scene target (lens output).
   const PostFx& postFx() const { return postFx_; }
-  const FogFluid& fog() const { return fog_; }
 
  private:
   void updateCamera(const RacePose& player, bool isSuperBoost, double pwx, double pwy, double pwz, double dtSec);
-  void render(const std::vector<VolumeLight>& volumeLights, bool boosting);
-  void clearSceneObjects();
+  void render(std::span<const VolumeLight> volumeLights, bool boosting);
   /** The sparks of the player's hull on the rail and on a rival, for as long as they touch. */
   void updateRubs(const RaceSession& session, const RacePoseFrame& poses, double dtSec);
 
@@ -95,18 +85,18 @@ class FZeroVoxelScene {
   MachineRenderer machines_;
   StartGateMirror gateMirror_;
 
+  const DecodedTrack* builtFor_ = nullptr;  // the course of the next three, kept while races stay on it
   std::unique_ptr<BuiltVoxelTrack> currentTrackMesh_;
   std::unique_ptr<VoxelTrackRenderer> trackRenderer_;
   std::unique_ptr<VenueEnvironment> currentEnv_;
   struct RigSlot {
     std::unique_ptr<VoxelHovercraftRig> rig;
-    uint64_t serial = 0;  // creation order (three's object id order for the transparent sort)
     std::optional<glm::dvec3> flown;  // hull centre at the last fog step
   };
   std::vector<RigSlot> racerRigs_;  // by racer id
-  uint64_t rigSerial_ = 0;
   std::unique_ptr<RacePoses> poses_;
   std::unique_ptr<Wreck> wreck_;  // of the player's machine
+  const Hull* wreckOf_ = nullptr;
   WreckRenderer wreckRenderer_;
   int32_t lastParticleFrame_ = -1;
   // An impact of the race starts it, and it goes on until the hulls part: the race only counts one every
@@ -129,7 +119,7 @@ class FZeroVoxelScene {
 
   double elapsedSec_ = 0;
   glm::vec3 sunDir_{0, 1, 0};
-  std::mt19937_64 random_{0x77ee};  // Math.random for the wind streaks
+  std::mt19937_64 random_{0x77ee};  // for the wind streaks
 };
 
 }  // namespace fnero

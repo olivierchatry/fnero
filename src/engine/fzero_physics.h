@@ -1,6 +1,4 @@
 #pragma once
-// Port of src/engine/fzeroPhysics.ts.
-#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -39,7 +37,6 @@ struct PlayerInput {
 enum class RaceEventType {
   boost_start,
   dash_plate,
-  jump_launch,
   land_soft,
   land_hard,
   rail_scrape,
@@ -52,7 +49,6 @@ enum class RaceEventType {
   lap_complete,
   final_lap,
   race_finish,
-  rank_out,
   countdown_tick,
   countdown_go,
 };
@@ -63,12 +59,11 @@ struct RaceEvent {
   double y = 0;
   double z = 0;
   int32_t racerId = 0;
-  std::optional<double> intensity;
-  std::optional<int32_t> side;  // -1 left, +1 right
-  std::optional<int32_t> tileKey;
+  std::optional<int32_t> side{};  // -1 left, +1 right
+  std::optional<int32_t> tileKey{};
 };
 
-// Fields that TS can make fractional are double; the others are int32_t.
+// Fields that can be fractional are double; the others are int32_t.
 struct RacerState {
   int32_t id = 0;
   bool isPlayer = false;
@@ -85,7 +80,7 @@ struct RacerState {
   double vz = 0;  // vertical velocity in $0BB0 fixed-point units (256 = 1 px/frame)
   double vx = 0;  // world px/frame
   double vy = 0;  // world px/frame
-  double pushX = 0, pushY = 0;  // C++ only (render): the magnet or wind part of vx, vy in this tick
+  double pushX = 0, pushY = 0;  // for rendering: the magnet or wind part of vx, vy in this tick
 
   // F-Zero 16-bit angle units (0..0xBFFF, 0x0000=North(-Y), 0x3000=East(+X))
   double heading = 0;
@@ -141,7 +136,6 @@ struct RacerState {
   bool rankedOut = false;
   bool reverseWarning = false;
   int32_t trackTangentAngle = 0;  // 16-bit F-Zero angle of local track centerline
-  double progressScore = 0;       // monotonic race progress for live 1..20 ranking
   int32_t rank = 1;               // 1..20
 
   // Timings (in seconds)
@@ -177,6 +171,9 @@ double signedAngleDiff16(double target, double current);
 /** Convert 16-bit F-Zero angle (0=North(-Z), 0x3000=East(+X)) to radians (0 = -Z, clockwise). */
 double fzeroAngleToRadians(double angle16);
 
+/** The 4x4 tiles that a mine tile's detonation replaces ($A389): key (ty * 1024 + tx) of the top left one. */
+int32_t mineCrater(int32_t tx, int32_t ty, int32_t tileId);
+
 /** Convert world vector (dx, dy) in SNES coords to 16-bit F-Zero angle. */
 int32_t vectorToFZeroAngle(double dx, double dy);
 
@@ -193,9 +190,7 @@ TrigSample sampleRomTrig(const FZeroRomData& rom, double angle16);
 struct NearestCheckpoint {
   int32_t index;
   int32_t tangentAngle;
-  double distSq;
   double signedCross;
-  double projT;
 };
 
 /** Compute track centerline tangent and nearest checkpoint around racer's current checkpoint index. */

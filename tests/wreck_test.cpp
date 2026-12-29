@@ -70,6 +70,9 @@ TEST_CASE("wreck: the pieces come to rest on the road") {
     CHECK(std::abs(lowest(parts.pieces[i], b)) < 0.1);
     CHECK(glm::length(b.vel) < 1.0);  // gravity, for a frame or two between contacts
   }
+  Wreck again = wreck;  // a retry breaks the machine the same way
+  again.start(glm::translate(glm::dmat4(1.0), glm::dvec3(10, 0.6, -20)), {1, 0.8, 0.2});
+  CHECK(again.bodies()[1].vel == crash(parts, [](double, double) { return 0.0; }, 0).bodies()[1].vel);
   CHECK(glm::distance(wreck.heart(), {10, wreck.heart().y, -28}) < 4);  // the keel follows the racer's glide
   // The paint stays on the road, whatever the fire and the embers needed.
   size_t chips = 0;

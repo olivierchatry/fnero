@@ -90,10 +90,10 @@ struct View {
   int left, right;
   double cos, sin, start, scale;
   const SpriteFrame* pixels;
-  bool bevel = false;  // Task 12, finer grids: bevel the stair-steps between pixels
+  bool bevel = false;  // finer grids: bevel the stair-steps between pixels
 
   double project(double x, double z) const { return left + (x * cos + z * sin - start) * scale; }
-  // Out-of-range reads are undefined in TS, and every use treats that like 0.
+  // 0, transparent, outside the frame.
   int at(int x, int y) const {
     const int i = y * FRAME_WIDTH + x;
     return x >= 0 && x < FRAME_WIDTH && i >= 0 && i < FRAME_WIDTH * FRAME_HEIGHT ? (*pixels)[i] : 0;
@@ -109,7 +109,7 @@ struct View {
     const int sx = fx < 0.5 ? -1 : 1, sy = fy < 0.5 ? -1 : 1;
     const int h = at(px + sx, py), v = at(px, py + sy);
     const double cx = sx < 0 ? fx : 1 - fx, cy = sy < 0 ? fy : 1 - fy;
-    // h != 0: never bevel transparent air into a convex corner (gemini final review, finding 14).
+    // h != 0: never bevel transparent air into a convex corner.
     if (h == v && h != 0 && h != p && h != at(px, py - sy) && v != at(px - sx, py) && cx + cy < 0.5) return h;
     return p;
   }
@@ -129,7 +129,7 @@ View silhouette(const SpriteFrame& pixels, double angle, const Guide& guide) {
     view.top[x] = static_cast<uint8_t>(std::min<int>(view.top[x], y));
     view.bottom[x] = static_cast<uint8_t>(y + 1);
   }
-  // C++ only (ROM hardening): an empty view has no extent to register, and would leave the
+  // An empty view has no extent to register, and would leave the
   // [left, right) interval inverted. The cartridge's 52 views are all drawn.
   if (left >= right) throw std::runtime_error("F-Zero ROM machine sprite view is empty");
   // The artist squeezed each angle into 48 pixels independently. Register
@@ -153,7 +153,7 @@ View silhouette(const SpriteFrame& pixels, double angle, const Guide& guide) {
 
 double sample(const Profile& profile, double x) {
   const double a = std::floor(x);
-  // C++ only (ROM hardening): clamp to the profile. Every lookup of the cartridge's own sprites
+  // Clamp to the profile. Every lookup of the cartridge's own sprites
   // lands inside it already; a malformed sprite must not read past the 48 columns.
   const auto clampIndex = [](double v) { return static_cast<int>(std::clamp(v, 0.0, FRAME_WIDTH - 1.0)); };
   const int i = clampIndex(a);
@@ -226,7 +226,7 @@ std::vector<Seat> engineSeats(const SpriteFrame& rear, int machine, int height, 
   return seats;
 }
 
-// Task 12: the engine discs of a hull sculpted `res` times finer. Every landmark is computed on the
+// The engine discs of a hull sculpted `res` times finer. Every landmark is computed on the
 // resolution-1 grid (so the jets match it exactly) and the disc is drawn round at the fine grid.
 void addEnginesFine(Hull& hull, const SpriteFrame& rear, int machine, const std::array<uint32_t, 16>& colors,
                     int res) {
@@ -275,7 +275,6 @@ void addEnginesFine(Hull& hull, const SpriteFrame& rear, int machine, const std:
 void addEngines(Hull& hull, const SpriteFrame& rear, int machine, const std::array<uint32_t, 16>& colors) {
   const int width = hull.grid.width, height = hull.grid.height, depth = hull.grid.depth;
   auto& cells = hull.cells;
-  // TS typed arrays ignore out-of-range writes.
   const auto put = [&](int index, uint32_t color) {
     if (index >= 0 && index < static_cast<int>(cells.size())) cells[index] = color;
   };
@@ -391,10 +390,11 @@ void falconTail(const Column& c, double roof, double floor) {
   });
 }
 
+int orElse(int pixel, int fallback) { return pixel ? pixel : fallback; }
+
 void blueFalcon(const Column& c) {
   const double x = c.x, z = c.z, edge = c.edge, profile = c.profile, keel = c.keel;
   double roof = c.roof, floor = c.floor;
-  const auto orElse = [](int p, int q) { return p ? p : q; };
   // Blue Falcon. Sculpt the pointed cockpit fuselage, twin rounded engine
   // nacelles with hooded amber shoulder pods, and full-height striped end plates.
   // Keep a vertical slot beside the hinged trailing rudder (z >= 39) so the
@@ -518,7 +518,6 @@ void blueFalcon(const Column& c) {
 void wildGoose(const Column& c) {
   const double x = c.x, z = c.z, roof = c.roof, edge = c.edge, profile = c.profile, keel = c.keel;
   double floor = c.floor;
-  const auto orElse = [](int p, int q) { return p ? p : q; };
   // Wild Goose. The front grille and side lettering wrap around a common
   // green bumper, beneath the yellow louvered dome and tall dorsal fin.
   if (z < 43) {
@@ -590,7 +589,6 @@ void wildGoose(const Column& c) {
 void goldenFox(const Column& c) {
   const double x = c.x, z = c.z, edge = c.edge, profile = c.profile;
   double roof = c.roof, floor = c.floor;
-  const auto orElse = [](int p, int q) { return p ? p : q; };
   // Golden Fox. Sculpt twin rounded golden sponsons around the tall dark-blue
   // cockpit greenhouse, expose the low rear deck & red light bar, and keep the
   // full-height blue-and-white spoiler uprights swinging cleanly below the wing.
@@ -709,7 +707,6 @@ void stingrayBody(const Column& c) {
 void fireStingray(const Column& c) {
   const double x = c.x, z = c.z, floor = c.floor, profile = c.profile, keel = c.keel;
   double roof = c.roof;
-  const auto orElse = [](int p, int q) { return p ? p : q; };
   // Fire Stingray. Project the flames around the rounded shoulders, join the
   // full-height striped tail rudder with its silver mounting strut, and keep
   // the lavender rim & front lamps crisp.
@@ -1127,7 +1124,7 @@ Hull sculptHull(int machine, const std::array<RGB, 16>& palette, const std::vect
     const int base = level(to) * res, top = level(from) * res;
     const int center = width0 / 2;
     const int left = static_cast<int>(center + inner * 2) * res, right = static_cast<int>(center + outer * 2) * res;
-    // C++ only (ROM hardening): the levels come from the side sprite's occupied rows. A sprite
+    // The levels come from the side sprite's occupied rows. A sprite
     // drawn differently from the cartridge's can put a rudder outside the grid; reject it here,
     // before hullParts() cuts it out of the voxels (which checks again).
     if (base < 0 || top > height || base >= top) throw std::runtime_error("F-Zero ROM machine rudder outside hull");

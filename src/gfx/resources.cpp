@@ -42,14 +42,14 @@ Buffer::Buffer(Device& dev, SDL_GPUBufferUsageFlags usage, uint32_t size) : dev_
   if (!handle_) SDL_Log("gfx: buffer create failed: %s", SDL_GetError());
 }
 
-void Buffer::upload(const void* data, uint32_t size, uint32_t offset) {
+void Buffer::upload(const void* data, uint32_t size) {
   if (!handle_ || size == 0) return;
   SDL_GPUTransferBuffer* tb = stage(*dev_, size, [&](uint8_t* dst) { std::memcpy(dst, data, size); });
   if (!tb) return;
   SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(dev_->cmd());
   SDL_GPUTransferBufferLocation src{tb, 0};
-  SDL_GPUBufferRegion region{handle_.get(), offset, size};
-  SDL_UploadToGPUBuffer(copy, &src, &region, offset == 0);  // see contract in resources.h
+  SDL_GPUBufferRegion region{handle_.get(), 0, size};
+  SDL_UploadToGPUBuffer(copy, &src, &region, true);  // cycles, see resources.h
   SDL_EndGPUCopyPass(copy);
   SDL_ReleaseGPUTransferBuffer(dev_->gpu, tb);
 }
@@ -63,7 +63,6 @@ Texture::Texture(Device& dev, const TextureDesc& desc) : dev_(&dev), desc_(desc)
   info.height = desc.height;
   info.layer_count_or_depth = desc.cube ? 6 : desc.depth;
   info.num_levels = desc.mipLevels;
-  info.sample_count = desc.samples;
   handle_ = {dev.gpu, SDL_CreateGPUTexture(dev.gpu, &info)};
   if (!handle_) SDL_Log("gfx: texture create failed: %s", SDL_GetError());
 }
@@ -175,18 +174,12 @@ void RenderTarget::setSize(uint32_t width, uint32_t height) {
   if (width == desc_.width && height == desc_.height) return;
   desc_.width = width;
   desc_.height = height;
-  const bool multisample = desc_.samples != SDL_GPU_SAMPLECOUNT_1;
-  if (desc_.color != SDL_GPU_TEXTUREFORMAT_INVALID) {
+  if (desc_.color != SDL_GPU_TEXTUREFORMAT_INVALID)
     color = Texture(*dev_, {width, height, desc_.color, 1, false,
-                            SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, SDL_GPU_SAMPLECOUNT_1});
-    if (multisample)
-      msaa = Texture(*dev_, {width, height, desc_.color, 1, false, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, desc_.samples});
-  }
-  if (desc_.depth) {
-    SDL_GPUTextureUsageFlags usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
-    if (!multisample) usage |= SDL_GPU_TEXTUREUSAGE_SAMPLER;
-    depth = Texture(*dev_, {width, height, kDepthFormat, 1, false, usage, desc_.samples});
-  }
+                            SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET});
+  if (desc_.depth)
+    depth = Texture(*dev_, {width, height, kDepthFormat, 1, false,
+                            SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET});
 }
 
 }  // namespace fnero::gfx

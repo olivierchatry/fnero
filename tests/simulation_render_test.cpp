@@ -1,11 +1,11 @@
-// The render-dependent cases of tests/simulation.test.ts (track meshing and hovercraft models).
-// The lamp-post case is ported with voxelEnvironment.
+// Track meshing and hovercraft models, without a GPU.
 #include <doctest/doctest.h>
 
 #include <cmath>
 #include <glm/gtc/packing.hpp>
 #include <stdexcept>
 
+#include "engine/fzero_physics.h"
 #include "gfx/device.h"
 #include "js_digest.h"
 #include "render/object3d.h"
@@ -15,6 +15,7 @@
 #include "rom/machine_hulls.h"
 #include "rom/machine_sprites.h"
 #include "rom/sprite_hull.h"
+#include "box3.h"
 #include "test_rom.h"
 
 using namespace fnero;
@@ -46,8 +47,8 @@ TEST_CASE("meshes all 15 ROM tracks into valid 3D voxel geometry with zero NaNs"
     }
 
     CHECK(totalTris > 5000);
-    // Finer voxels, Task 12: the deck's relief is meshed per SNES pixel (rail lights, rough clods,
-    // jump steps, bevelled rims); the TS bound was 650000.
+    // The deck's relief is meshed per SNES pixel (rail lights, rough clods,
+    // jump steps, bevelled rims).
     CHECK(totalTris < 1400000);
   }
 }
@@ -58,7 +59,7 @@ TEST_CASE("builds all 4 hero voxel hovercrafts and 4 AI hovercars cleanly") {
   for (int m = 0; m < 4; m++) {
     CAPTURE(m);
     auto hero = buildVoxelHovercraft(rom, 4 + m, false, raceWidth);
-    CHECK(hero->flames().size() >= 2);
+    CHECK(hero->thrusters.jets.size() >= 2);
     hero->updateMatrixWorld();
     Box3 bounds;
     bounds.expandByGeometry(*hero->hull.geometry, hero->hull.matrixWorld);
@@ -67,7 +68,7 @@ TEST_CASE("builds all 4 hero voxel hovercrafts and 4 AI hovercars cleanly") {
     CHECK(closeTo(bounds.max.x + bounds.min.x, 0, 5));
 
     auto ai = buildVoxelHovercraft(rom, m, m == 3);
-    CHECK(ai->flames().size() == 2);
+    CHECK(ai->thrusters.jets.size() == 2);
 
     // The air flows over the cockpit, not over a tail fin or a rear wing.
     for (int palette : {m, 4 + m}) {
@@ -82,7 +83,7 @@ TEST_CASE("builds all 4 hero voxel hovercrafts and 4 AI hovercars cleanly") {
   }
 }
 
-// Finer voxels, Task 12 (C++ only): the deck is coloured per SNES pixel, and the hero hulls have a
+// The deck is coloured per SNES pixel, and the hero hulls have a
 // render-only twin on a grid twice as fine whose rudders and jets stay where the collision hull has them.
 TEST_CASE("finer voxels: per-pixel deck atlas and double-resolution hulls aligned with the coarse ones") {
   const FZeroRomData& rom = simRenderRom();
@@ -152,7 +153,7 @@ TEST_CASE("finer voxels: per-pixel deck atlas and double-resolution hulls aligne
   }
 }
 
-// Codex final review, finding 15: the GPU upload frees the deck copies, so a second renderer over the
+// The GPU upload frees the CPU copies, so a second renderer over the
 // same BuiltVoxelTrack is refused before it touches the device (here a device that was never opened).
 TEST_CASE("a BuiltVoxelTrack that was already uploaded is refused") {
   BuiltVoxelTrack built = buildVoxelTrack(simRenderRom().decodeTrack(0));
@@ -161,9 +162,28 @@ TEST_CASE("a BuiltVoxelTrack that was already uploaded is refused") {
   built.deck.tiles = {};  // what the first VoxelTrackRenderer leaves behind
   CHECK_THROWS_AS(VoxelTrackRenderer(closed, built), std::logic_error);
   BuiltVoxelTrack other = buildVoxelTrack(simRenderRom().decodeTrack(0));
-  for (TrackMesh& m : other.meshes)
-    if (m.deckMap) m.geometry.reset();
+  for (TrackMesh& m : other.meshes) m.geometry.reset();
   CHECK_THROWS_AS(VoxelTrackRenderer(closed, other), std::logic_error);
+}
+
+TEST_CASE("a detonated mine takes every prop of its crater with it, and no other") {
+  int index = 0;  // Silence, the course with mines here
+  while (classifyTile(simRenderRom().decodeTrack(index).tiles[135 * 1024 + 909]) != SurfaceType::mine) index++;
+  const auto& silence = simRenderRom().decodeTrack(index);
+  const BuiltVoxelTrack built = buildVoxelTrack(silence);
+  size_t hidden = 0;
+  for (const auto& [tile, mine] : built.mineObjects) {
+    const int32_t tx = tile % 1024, ty = tile / 1024, crater = mineCrater(tx, ty, silence.tiles[size_t(tile)]);
+    for (const TrackMesh& m : built.meshes) {
+      if (m.mine < 0) continue;
+      const int32_t dx = int32_t(m.matrixWorld[3].x / TILE_WORLD_SIZE) - crater % 1024;
+      const int32_t dy = int32_t(m.matrixWorld[3].z / TILE_WORLD_SIZE) - crater / 1024;
+      const bool blown = dx >= 0 && dx < 4 && dy >= 0 && dy < 4;
+      hidden += blown;
+      if (blown != (m.mine == mine)) FAIL("tile " << tx << "," << ty << " and mesh at +" << dx << "," << dy);
+    }
+  }
+  CHECK(hidden > 0);
 }
 
 TEST_CASE("the fine Falcon tail sits back from the jets and the Stingray cockpit curves into the deck") {

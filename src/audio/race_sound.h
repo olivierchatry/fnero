@@ -1,5 +1,4 @@
 #pragma once
-// Port of src/audio/raceSound.ts.
 #include <cstdint>
 #include <limits>
 #include <vector>

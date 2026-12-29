@@ -1,18 +1,9 @@
 #pragma once
-// Port of src/render/thrusters.ts.
-//
-// Split along the line the TS tests exercise:
-// - Thrusters (pure logic, no GPU): the jet groups parented to the hull, the live engine colour and
-//   uniform values, the mirror's nozzle/axis/deck uniforms and the world-space trail ribbons
-//   (`trail`: the same position / aDir / aST Float32 arrays and index list as the TS geometry).
-//   update() is the TS `update` closure.
-// - ThrusterRenderer (GPU): the five ShaderMaterials (shaders/thruster_{mirror,nozzle,trail,plume,
-//   halo}.{vert,frag}, 1:1 ports of the TS GLSL strings) and their shared geometries. It draws one
-//   renderOrder layer of a Thrusters at a time; MachineRenderer (voxel_machines.h) sorts the layers.
-//   The TS `encode()` (tone mapping + sRGB for the showroom canvas) compiles to nothing in the
-//   race's linear HDR target, which is the only target here, so it is not ported.
-#include <SDL3/SDL.h>
-
+// - Thrusters (pure logic, no GPU): the jet groups parented to the hull, the live engine colour, the
+//   mirror's nozzle/axis/deck uniforms and the world-space trail ribbons (`trail`).
+// - ThrusterRenderer (GPU): the pipelines of shaders/thruster_{mirror,nozzle,trail,plume,halo} and their
+//   shared geometries. It draws one renderOrder layer of a Thrusters at a time; MachineRenderer
+//   (voxel_machines.h) sorts the layers.
 #include <array>
 #include <cstdint>
 #include <glm/glm.hpp>
@@ -34,10 +25,10 @@ inline constexpr double FLAME_RADIUS = 0.34;  // world units; bigger bells stay 
 inline constexpr int PETALS = 16;             // per nozzle: 8 flaps over the 8 seals that fill their gaps
 inline constexpr double PETAL_LENGTH = 1.1;   // in rim radii, like every nozzle measure below
 
-/** Plasma hue from the hull paint (linear working colour, like THREE.Color). */
+/** Plasma hue from the hull paint, linear. */
 glm::dvec3 engineTint(uint32_t paint);
 
-// One THREE.Group per ROM jet, parented to the hull's body, with its three meshes.
+// One per ROM jet, parented to the hull's body, with its three meshes.
 struct ThrusterJet : Object3D {
   Object3D nozzle;  // renderOrder 2, CircleGeometry(1, 32)
   Object3D plume;   // renderOrder 4, BoxGeometry(2, 2, 1).translate(0, 0, 0.5); quaternion follows the wake
@@ -47,7 +38,7 @@ struct ThrusterJet : Object3D {
 class Thrusters {
  public:
   Thrusters() = default;
-  // createThrusters(): body must be a direct child of root. Both must outlive this object.
+  // body must be a direct child of root. Both must outlive this object.
   Thrusters(Object3D& root, Object3D& body, std::span<const Jet> specs, double unit, double scale, uint32_t paint);
 
   /**
@@ -82,11 +73,9 @@ class Thrusters {
   double exitRadius = 1;           // of the iris, in rim radii
   glm::dvec3 exitCenter{0, 0, 1};  // in jet space, off the axis while vectoring
 
-  // The trail BufferGeometry: 2 vertices per point, TRAIL_POINTS points per jet.
-  struct Trail {
-    std::vector<float> position, aDir, aST;  // 3 floats per vertex
-    std::vector<uint32_t> index;
-  } trail;
+  // World-space ribbons, 2 vertices per point and TRAIL_POINTS points per jet. normals: direction of
+  // travel, colors.xyz: aST of shaders/thruster_trail.vert.
+  gfx::Geometry trail;
 
  private:
   Object3D* root_ = nullptr;
@@ -98,11 +87,6 @@ class Thrusters {
   double spool_ = 1, ignite_ = 0;
   bool wasBoost_ = false, primed_ = false, wasOn_ = true;
 };
-
-inline Thrusters createThrusters(Object3D& root, Object3D& body, std::span<const Jet> specs, double unit, double scale,
-                                 uint32_t paint) {
-  return Thrusters(root, body, specs, unit, scale, paint);
-}
 
 // std140 mirror of ThrusterBlock in shaders/thrusters.glsl.
 struct ThrusterUniforms {
@@ -118,15 +102,13 @@ static_assert(sizeof(ThrusterUniforms) == 112);
 
 class ThrusterRenderer {
  public:
-  // renderOrder of the TS meshes.
+  // Drawn in this order.
   enum Layer { mirror = 1, nozzle = 2, trail = 3, plume = 4, halo = 5 };
 
   ThrusterRenderer() = default;
   // Pipelines are built for the colour/depth formats of `target`.
   ThrusterRenderer(gfx::Device& dev, const gfx::RenderTarget& target);
 
-  // Streams the trail ribbon into `mesh` (outside any open pass; creates it on first use).
-  void uploadTrail(gfx::Device& dev, const Thrusters& thrusters, gfx::Mesh& mesh) const;
   // Draws one layer: mirror / trail are world-space meshes; nozzle, plume, halo draw jet `jet`.
   // The camera must already be set on the pass.
   void draw(gfx::Pass& pass, Layer layer, const Thrusters& thrusters, int jet, const gfx::Mesh* trailMesh) const;

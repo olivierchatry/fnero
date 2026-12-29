@@ -2,13 +2,13 @@
 // gfx::Pass / gfx::ComputePass — scoped SDL_GPU render / compute passes on Device::cmd().
 //
 // Contract:
-// - Pass(dev, target, clear) renders into a RenderTarget (colour + depth if present; MSAA targets
-//   resolve into target.color at the end). Clear{} = load existing contents; set clear.color /
-//   clear.depth to clear (three's renderer.clear()). The other constructor targets any texture
-//   subresource (swapchain, a cube face mip, a bloom mip) without depth unless one is given.
+// - Pass(dev, target) renders into a RenderTarget (colour + depth if present). The colour starts undefined,
+//   for a pass that writes every pixel; ask for LOADOP_LOAD to blend over it or LOADOP_CLEAR. The depth is
+//   always cleared to 1. The other constructor targets any texture subresource (swapchain, a cube face mip)
+//   without depth unless one is given.
 // - The pass ends in the destructor or at end(). No uploads may be recorded while it is open.
 // - Typical ShaderMaterial port:
-//     Pass pass(dev, hdr, {});
+//     Pass pass(dev, hdr, SDL_GPU_LOADOP_LOAD);
 //     pass.bind(beamPipeline);
 //     pass.setCamera(camera);                         // CameraBlock -> vertex + fragment slot 0
 //     pass.fragmentUniforms(1, BeamUniforms{...});    // the material's `uniforms`
@@ -18,12 +18,11 @@
 // - Uniform structs must follow std140 (use vec4 / mat4 members; vec3 only when followed by a float).
 //   Pushed uniform data stays bound for later draws in the same command buffer.
 // - ComputePass(dev, {rw textures}) binds read-write storage textures (mip 0) for the whole pass;
-//   dispatch() takes workgroup counts (use groupsFor() to cover a size with the shader's local_size).
+//   dispatch() takes workgroup counts.
 #include <SDL3/SDL.h>
 
 #include <glm/glm.hpp>
 #include <initializer_list>
-#include <optional>
 
 #include "gfx/math.h"
 #include "gfx/mesh.h"
@@ -36,11 +35,9 @@ namespace fnero::gfx {
 struct CameraUniforms {
   glm::mat4 viewMatrix, projectionMatrix;
   glm::vec3 cameraPosition;
-  float cameraNear;
-  glm::mat4 projectionMatrixInverse, cameraMatrixWorld;
-  glm::vec4 viewport;  // width, height, 1/width, 1/height of the pass
+  float pad;
 };
-static_assert(sizeof(CameraUniforms) == 288);
+static_assert(sizeof(CameraUniforms) == 144);
 
 // shaders/common.glsl ModelBlock
 struct ModelUniforms {
@@ -48,21 +45,16 @@ struct ModelUniforms {
   glm::vec4 modelFlags;  // x = vertexColors
 };
 
-struct Clear {
-  std::optional<glm::vec4> color;
-  std::optional<float> depth;
-};
-
-struct TextureBinding {
-  const Texture* texture;
-  SDL_GPUSampler* sampler;
+struct TextureBinding : SDL_GPUTextureSamplerBinding {
+  TextureBinding(const Texture* texture, SDL_GPUSampler* sampler) : SDL_GPUTextureSamplerBinding{texture->get(), sampler} {}
 };
 
 class Pass {
  public:
-  Pass(Device& dev, RenderTarget& target, const Clear& clear = {});
-  Pass(Device& dev, SDL_GPUTexture* color, uint32_t width, uint32_t height, const Clear& clear = {},
-       uint32_t mipLevel = 0, uint32_t layer = 0, SDL_GPUTexture* depth = nullptr);
+  Pass(Device& dev, RenderTarget& target, SDL_GPULoadOp load = SDL_GPU_LOADOP_DONT_CARE, const glm::vec4& clear = {});
+  Pass(Device& dev, SDL_GPUTexture* color, uint32_t width, uint32_t height,
+       SDL_GPULoadOp load = SDL_GPU_LOADOP_DONT_CARE, const glm::vec4& clear = {}, uint32_t mipLevel = 0,
+       uint32_t layer = 0, SDL_GPUTexture* depth = nullptr);
   ~Pass() { end(); }
   Pass(const Pass&) = delete;
   Pass& operator=(const Pass&) = delete;
@@ -75,12 +67,12 @@ class Pass {
   void vertexUniforms(uint32_t slot, const T& block) { vertexUniforms(slot, &block, sizeof(T)); }
   template <class T>
   void fragmentUniforms(uint32_t slot, const T& block) { fragmentUniforms(slot, &block, sizeof(T)); }
-  void vertexTextures(std::initializer_list<TextureBinding> textures);
   void fragmentTextures(std::initializer_list<TextureBinding> textures);
-  void fragmentTextures(const TextureBinding* textures, uint32_t count);
 
   void setCamera(const Camera& camera);
   void draw(const Mesh& mesh, const glm::mat4& modelMatrix, bool vertexColors = false);
+  // Only what the camera can see, for an indexed mesh whose vertex shader leaves the positions alone.
+  void drawVisible(const Mesh& mesh, const glm::mat4& modelMatrix, bool vertexColors = false);
   void draw(const InstancedMesh& mesh, const glm::mat4& modelMatrix, bool vertexColors = false);
   void drawFullscreen();
 
@@ -89,7 +81,8 @@ class Pass {
 
  private:
   void pushModel(const glm::mat4& modelMatrix, bool vertexColors);
-  void begin(SDL_GPUColorTargetInfo* color, SDL_GPUDepthStencilTargetInfo* depth);
+  void bindMesh(const Mesh& mesh);
+  glm::mat4 viewProjection_{1.0f};
   Device& dev_;
 };
 
@@ -107,7 +100,6 @@ class ComputePass {
   void uniforms(uint32_t slot, const void* data, uint32_t size);
   void textures(std::initializer_list<TextureBinding> sampled);
   void dispatch(uint32_t groupsX, uint32_t groupsY = 1, uint32_t groupsZ = 1);
-  static uint32_t groupsFor(uint32_t size, uint32_t localSize) { return (size + localSize - 1) / localSize; }
 
   SDL_GPUComputePass* raw = nullptr;
 

@@ -1,4 +1,4 @@
-// Port of tests/cpuDriver.test.ts.
+// The CPU machines (engine/cpu_driver.h, engine/opponent_pool.h) against recordings of the cartridge.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -189,7 +189,7 @@ TEST_CASE("recycles four slots through five laps at every course") {
   }
 }
 
-// C++ only (gemini final review, finding 4): the renderer lights a CPU machine's racing plume from
+// The renderer lights a CPU machine's racing plume from
 // its driver's throttle, because only the player's physics writes RacerState::throttleHeld.
 TEST_CASE("CPU drivers report their throttle while racing") {
   RaceSession s = createRaceSession(rom(), 0, 0, GameMode::grand_prix, Difficulty::standard);

@@ -1,6 +1,4 @@
-// Port of the simulation cases of tests/simulation.test.ts.
-// The three geometry cases of that suite (lamp posts, track meshing, voxel
-// hovercrafts) exercise src/render and are ported with the render modules.
+// Whole races: contacts, hazards, laps and the golden run.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -243,15 +241,15 @@ TEST_CASE("triggers Dash Plates on Death Wind I, Pit Recharge on Mute City I, an
   CHECK(rc.detonatedMines.size() > 0);
 }
 
-// C++-only parity regression (no vitest counterpart). A full Expert Grand Prix on Mute City I
-// with an autopilot and periodic S-Jets, hashed like the TS digests: sha256(JSON.stringify(frames)).
+// A full Expert Grand Prix on Mute City I
+// with an autopilot and periodic S-Jets, hashed as sha256(JSON.stringify(frames)).
 // With libm std::hypot instead of jsHypot, a hull separation at tick 6811 differs in the last ulp.
-// Expected values were produced once from the original TS engine (since removed) running the same loop:
+// Expected values were produced once by the engine in JavaScript running the same loop:
 // createRaceSession(rom, 0, 0, 'grand_prix', 'expert'), 7000 stepRaceSession calls, the same per-racer
 // fields.
-TEST_CASE("matches the TS engine through a long Mute City I Grand Prix") {
+TEST_CASE("matches the golden run through a long Mute City I Grand Prix") {
   RaceSession s = createRaceSession(rom(), 0, 0, GameMode::grand_prix, Difficulty::expert);
-  s.countdownFrames = 172;  // the TS engine's green light, 3.44 s at 50 Hz; ours follows the cartridge's 3.56 s
+  s.countdownFrames = 172;  // the golden run's green light, 3.44 s at 50 Hz; ours follows the cartridge's 3.56 s
   jsdigest::JsonArray frames, prefix;
   int bumps = 0;
   for (int tick = 0; tick < 7000; tick++) {

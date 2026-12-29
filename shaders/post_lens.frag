@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// postFx.ts LensShader: heat shimmer (lava, desert), boost chromatic aberration + radial speed blur,
+// Heat shimmer (lava, desert), boost chromatic aberration + radial speed blur,
 // vignette, and the colour that drains away when the player crashes out. Computed in WebGL's bottom-left
 // uv (the shimmer fades toward the top of the screen).
 #include "common.glsl"
@@ -26,12 +26,12 @@ void main() {
   }
   vec2 dc = uv - 0.5;
   float r2 = dot(dc, dc);
-  vec2 ca = dc * r2 * 0.05 * uBoost;
-  vec3 col = vec3(
-    sampleGL(uv + ca).r,
-    sampleGL(uv).g,
-    sampleGL(uv - ca).b
-  );
+  vec3 col = sampleGL(uv).rgb;
+  if (uBoost > 1e-5) {  // fades out long after a boost, until bright edges no longer show it
+    vec2 ca = dc * r2 * 0.05 * uBoost;
+    col.r = sampleGL(uv + ca).r;
+    col.b = sampleGL(uv - ca).b;
+  }
   if (uBoost > 0.01) {
     vec3 blur = col;
     for (int i = 1; i <= 6; i++) blur += sampleGL(uv - dc * float(i) * 0.012 * uBoost).rgb;

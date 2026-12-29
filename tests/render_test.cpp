@@ -1,4 +1,4 @@
-// Port of tests/render.test.ts.
+// Poses, hulls, jets and particles, without a GPU.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -18,6 +18,7 @@
 #include "render/voxel_particles.h"
 #include "rom/fzero_rom_parser.h"
 #include "rom/machine_hulls.h"
+#include "box3.h"
 #include "test_rom.h"
 
 using namespace fnero;
@@ -156,7 +157,7 @@ TEST_CASE("uses distinct exhaust arrangements for each machine") {
   for (int id = 0; id < 4; id++) {
     RaceSession s = createRaceSession(rom, 0, id, GameMode::practice, Difficulty::standard, 50, false);
     auto rig = buildVoxelHovercraft(rom, s.player->paletteIndex);
-    counts.push_back(rig->flames().size());
+    counts.push_back(rig->thrusters.jets.size());
   }
   CHECK(counts == std::vector<size_t>{4, 3, 4, 2});
 }
@@ -211,7 +212,7 @@ TEST_CASE("swings both rudders through center while the hinge and jet mounts sta
   auto rig = buildVoxelHovercraft(rom, s.player->paletteIndex);
   std::vector<glm::dvec3> hinges, jets;
   for (const RigMesh& r : rig->rudders) hinges.push_back(r.position);
-  for (const ThrusterJet& j : rig->flames()) jets.push_back(j.position);
+  for (const ThrusterJet& j : rig->thrusters.jets) jets.push_back(j.position);
   for (const int lock : {1, -1, 0}) {
     CAPTURE(lock);
     poses.beforeTick();
@@ -231,7 +232,7 @@ TEST_CASE("swings both rudders through center while the hinge and jet mounts sta
       CHECK(maxZ > 0);
     }
     std::vector<glm::dvec3> now;
-    for (const ThrusterJet& j : rig->flames()) now.push_back(j.position);
+    for (const ThrusterJet& j : rig->thrusters.jets) now.push_back(j.position);
     CHECK(now == jets);
   }
   s.racers[1].visualRoll = -0.16;
@@ -321,8 +322,7 @@ TEST_CASE("keeps impact particles beside a machine at race speed") {
     else particles.emitDust(0, 1, 0, 40, {speed, 0});
     for (double t = 0; t < time - 1e-9; t += 0.02) particles.update(0.02);
     int near = 0;
-    for (int i = 0; i < 40; i++) {
-      const glm::mat4 m = particles.getMatrixAt(i);
+    for (const glm::mat4& m : particles.matrices) {
       const float maxScale = std::sqrt(std::max({glm::dot(glm::vec3(m[0]), glm::vec3(m[0])),
                                                  glm::dot(glm::vec3(m[1]), glm::vec3(m[1])),
                                                  glm::dot(glm::vec3(m[2]), glm::vec3(m[2]))}));
@@ -341,26 +341,26 @@ TEST_CASE("impact particles: grinding sparks trail behind the contact and thin o
   const glm::dvec3 eye(0, 5, 0);
   for (int frame = 1; frame <= 60; frame++) {
     particles.update(0.02, {speed, 0}, eye);
-    for (int i = 0; i < MAX_PARTICLES; i++) {
-      const glm::mat4 m = particles.getMatrixAt(i);
+    for (size_t i = 0; i < particles.matrices.size(); i++) {
+      const glm::mat4& m = particles.matrices[i];
       if (glm::length(glm::vec3(m[0])) == 0) continue;
       REQUIRE(std::isfinite(glm::dot(m[0], m[0]) + glm::dot(m[1], m[1]) + glm::dot(m[2], m[2]) + glm::dot(m[3], m[3])));
       CHECK(m[3].y > 0);
       // Behind the hull, but for the stars they burst into.
       CHECK(m[3].x < speed * frame * 0.02 + 4);
-      CHECK(particles.instanceColor[size_t(i)].r > 0.8);
+      CHECK(particles.colors[i].r > 0.8);
       CHECK(glm::distance(glm::dvec3(m[3]), eye) > 2);  // none in the face
     }
   }
-  for (const glm::mat4& m : particles.instanceMatrix) CHECK(glm::length(glm::vec3(m[2])) == 0);  // all gone after 1.2 s
+  CHECK(particles.matrices.empty());  // all gone after 1.2 s
 }
 
 TEST_CASE("keeps jet trails unbroken when paused, on fast displays and after a respawn") {
   Object3D root, body;
   const std::vector<Jet> jets{{-4, 0, 0, 5}, {4, 0, 0, 9}};
-  Thrusters thrusters = createThrusters(root, body, jets, 0.1, 1, 0x2040ff);
-  const Thrusters::Trail& trail = thrusters.trail;
-  const size_t count = trail.position.size() / 3;
+  Thrusters thrusters(root, body, jets, 0.1, 1, 0x2040ff);
+  const gfx::Geometry& trail = thrusters.trail;
+  const size_t count = trail.positions.size();
   const size_t points = count / 2 / jets.size();
   double time = 0;
   auto run = [&](int frames, double fps, double speed) {
@@ -374,8 +374,8 @@ TEST_CASE("keeps jet trails unbroken when paused, on fast displays and after a r
     for (size_t i = 0; i < count; i += 2) {
       CAPTURE(i / 2);
       // A zero or reversed direction folds the ribbon.
-      CHECK(trail.aDir[i * 3 + 2] < 0);
-      if (i / 2 % points) CHECK(trail.position[i * 3 + 2] >= trail.position[(i - 2) * 3 + 2]);
+      CHECK(trail.normals[i].z < 0);
+      if (i / 2 % points) CHECK(trail.positions[i].z >= trail.positions[i - 2].z);
     }
   };
   run(120, 60, 100);
@@ -389,8 +389,8 @@ TEST_CASE("keeps jet trails unbroken when paused, on fast displays and after a r
   for (size_t j = 0; j < jets.size(); j++) {  // each trail starts at its own nozzle's exit
     float lo = std::numeric_limits<float>::infinity(), hi = -lo;
     for (size_t i = j * points * 2; i < (j + 1) * points * 2; i++) {
-      lo = std::min(lo, trail.position[i * 3 + 2]);
-      hi = std::max(hi, trail.position[i * 3 + 2]);
+      lo = std::min(lo, trail.positions[i].z);
+      hi = std::max(hi, trail.positions[i].z);
     }
     CHECK_MESSAGE(hi - lo < 0.001, "streak across the map");
   }

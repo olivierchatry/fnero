@@ -4,20 +4,17 @@
 // Contract:
 // - upload()/generateMipmaps() record a copy pass into Device::cmd() (never inside an open gfx::Pass);
 //   the data is copied into a transient transfer buffer immediately, so the source may be freed.
-//   Cycling: Buffer::upload at offset 0 and Texture::upload of mip 0 / layer 0 (face +X) cycle the
-//   resource: in-flight frames keep the old contents, and every other byte / mip / layer of the new
-//   instance is UNDEFINED until rewritten. So a (re)fill writes offset 0 (resp. mip 0 layer 0) first,
-//   then the remaining ranges / mips / faces in the same frame (or calls generateMipmaps()). Uploads
-//   at offset > 0 or to other subresources never cycle: they patch the current instance in place, so
-//   only do that within the frame that cycled it, never to data an in-flight frame still reads.
+//   Cycling: Buffer::upload and Texture::upload of mip 0 / layer 0 (face +X) cycle the resource:
+//   in-flight frames keep the old contents, and every other byte / mip / layer of the new instance is
+//   UNDEFINED until rewritten. So a texture (re)fill writes mip 0 layer 0 first, then the remaining
+//   mips / faces in the same frame (or calls generateMipmaps()): those uploads patch the current
+//   instance in place, so never do that to data an in-flight frame still reads.
 // - Texture rows are uploaded top row first, i.e. row 0 is v = 0 (top-left UV origin). three's
 //   DataTexture (flipY = false) uploads as is; CanvasTexture-style flipY = true sources pass flipY.
 // - sRGB colour textures (three `colorSpace = SRGBColorSpace`) use an *_UNORM_SRGB format so sampling
 //   returns linear values, like WebGL's SRGB8_ALPHA8.
 // - RenderTarget = THREE.WebGLRenderTarget: `color` (default R16G16B16A16_FLOAT, HalfFloatType) and
 //   optional `depth` (D32_FLOAT, sampleable like a DepthTexture: it stores NDC z in [0, 1]).
-//   samples > 1 renders into `msaa` and resolves into `color`; SDL_GPU cannot resolve or sample
-//   multisampled depth, so `depth` is then a plain (unsampleable) MSAA depth buffer.
 #include <SDL3/SDL.h>
 
 #include <cstdint>
@@ -47,7 +44,6 @@ class GpuHandle {
     ptr_ = nullptr;
   }
   T* get() const { return ptr_; }
-  SDL_GPUDevice* device() const { return dev_; }
   explicit operator bool() const { return ptr_ != nullptr; }
 
  private:
@@ -59,7 +55,7 @@ class Buffer {
  public:
   Buffer() = default;
   Buffer(Device& dev, SDL_GPUBufferUsageFlags usage, uint32_t size);
-  void upload(const void* data, uint32_t size, uint32_t offset = 0);
+  void upload(const void* data, uint32_t size);
   SDL_GPUBuffer* get() const { return handle_.get(); }
   uint32_t size() const { return size_; }
 
@@ -75,7 +71,6 @@ struct TextureDesc {
   uint32_t mipLevels = 1;
   bool cube = false;
   SDL_GPUTextureUsageFlags usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
-  SDL_GPUSampleCount samples = SDL_GPU_SAMPLECOUNT_1;
   uint32_t depth = 1;  // > 1: a 3D texture (sampler3D / image3D)
 };
 
@@ -106,7 +101,6 @@ struct RenderTargetDesc {
   uint32_t width = 1, height = 1;
   SDL_GPUTextureFormat color = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;  // INVALID: depth only
   bool depth = false;
-  SDL_GPUSampleCount samples = SDL_GPU_SAMPLECOUNT_1;
 };
 
 inline constexpr SDL_GPUTextureFormat kDepthFormat = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
@@ -123,7 +117,6 @@ class RenderTarget {
 
   Texture color;  // sampleable result
   Texture depth;
-  Texture msaa;   // only when samples > 1
 
  private:
   Device* dev_ = nullptr;

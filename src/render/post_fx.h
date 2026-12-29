@@ -1,12 +1,12 @@
 #pragma once
-// Port of src/render/postFx.ts: HDR scene -> volumetric march (half res) + temporal resolve ->
+// HDR scene -> volumetric march (half res) + temporal resolve ->
 // atmosphere (sky, fog, height fog, god rays) -> UnrealBloom -> lens (shimmer, boost CA/blur,
 // vignette) -> Neutral tone mapping + sRGB (gfx::OutputPass).
 //
 // Contract:
 // - PostFx(dev, camera, outputFormat) = new PostFx(renderer, scene, camera). The scene itself is drawn
 //   by the caller (three's RenderPass): each frame, render the scene into sceneTarget() (HDR colour +
-//   sampleable depth, 1 sample: SDL_GPU cannot sample MSAA depth, so the TS samples: 4 is dropped),
+//   sampleable depth),
 //   then call render(fx, output, width, height), which records the rest of the chain and writes the
 //   tone-mapped result into `output` (a texture of outputFormat, e.g. the swapchain).
 // - setSize(width, height) takes drawing-buffer pixels (call it on resize, before the scene pass).
@@ -14,7 +14,7 @@
 #include <SDL3/SDL.h>
 
 #include <glm/glm.hpp>
-#include <vector>
+#include <span>
 
 #include "gfx/math.h"
 #include "gfx/pipeline.h"
@@ -42,7 +42,7 @@ struct FrameFx {
   double boost;
   double timeSec;
   const FogFluid* fog;
-  std::vector<VolumeLight> lights;
+  std::span<const VolumeLight> lights;
   HorizonBeam skullBeam{};
   double loss = 0;  // 1: the player's machine is gone, and with it the colour of all but the fire
 };
@@ -56,9 +56,8 @@ class PostFx {
   gfx::RenderTarget& sceneTarget() { return scene_; }
   void render(const FrameFx& fx, SDL_GPUTexture* output, uint32_t width, uint32_t height);
 
-  // Read-only views for checks (HDR after atmosphere + bloom, temporal volume history).
+  // Read-only view for checks: HDR after atmosphere + bloom.
   const gfx::RenderTarget& hdrTarget() const { return fx_; }
-  const gfx::Texture& volumeTexture() const { return history_.color; }
 
  private:
   gfx::Device& dev_;

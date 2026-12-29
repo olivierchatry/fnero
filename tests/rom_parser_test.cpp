@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdlib>
 #include <doctest/doctest.h>
 #include "js_digest.h"
@@ -14,7 +15,6 @@ const FZeroRomData& rom() {
 }
 
 TEST_CASE("parses ROM header and metadata accurately") {
-  CHECK(rom().title == "F-ZERO");
   CHECK(rom().isPal == true);
   CHECK(rom().checksum == 0xc2fc);
   CHECK(rom().trackList.size() == 15);
@@ -80,7 +80,7 @@ TEST_CASE("decodes all 15 tracks with valid closed checkpoint loops and road at 
 
 TEST_CASE("initializes the writable rows across the Mute City III minefield") {
   const DecodedTrack& track = rom().decodeTrack(10);
-  CHECK(track.mineTiles.size() == 112);
+  CHECK(std::count_if(track.tiles.begin(), track.tiles.end(), [](uint8_t t) { return classifyTile(t) == SurfaceType::mine; }) == 112);
   CHECK(classifyTile(track.tiles[(2256 >> 3) * 1024 + (2800 >> 3)]) == SurfaceType::road);
 }
 

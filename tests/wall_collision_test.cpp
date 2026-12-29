@@ -1,4 +1,4 @@
-// Port of tests/wallCollision.test.ts.
+// The rails (engine/wall_collision.h) against recordings of the cartridge.
 #include <doctest/doctest.h>
 
 #include <array>
@@ -273,7 +273,7 @@ TEST_CASE("matches PAL rail impacts around every course") {
         bool inner = false;
         for (int d = 0; d < 190; d++) {
           const auto [px, py] = position(d);
-          // An index outside the map reads `undefined` in TS: every comparison is false.
+          // Outside the map every comparison is false.
           const int64_t key = int64_t(toInt32(py) >> 3) * 1024 + (toInt32(px) >> 3);
           const double tile = key >= 0 && key < int64_t(track.tiles.size()) ? track.tiles[key]
                                                                              : std::numeric_limits<double>::quiet_NaN();

@@ -106,9 +106,8 @@ SDL_GPUSampler* Device::sampler(Filter filter, Wrap wrap, bool mipmaps) {
   SDL_GPUSamplerCreateInfo info{};
   info.min_filter = info.mag_filter = filter == Filter::linear ? SDL_GPU_FILTER_LINEAR : SDL_GPU_FILTER_NEAREST;
   info.mipmap_mode = filter == Filter::linear ? SDL_GPU_SAMPLERMIPMAPMODE_LINEAR : SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
-  const SDL_GPUSamplerAddressMode mode = wrap == Wrap::clamp    ? SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE
-                                         : wrap == Wrap::repeat ? SDL_GPU_SAMPLERADDRESSMODE_REPEAT
-                                                                : SDL_GPU_SAMPLERADDRESSMODE_MIRRORED_REPEAT;
+  const SDL_GPUSamplerAddressMode mode =
+      wrap == Wrap::clamp ? SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE : SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
   info.address_mode_u = info.address_mode_v = info.address_mode_w = mode;
   info.min_lod = 0;
   info.max_lod = mipmaps ? 1000.0f : 0.0f;

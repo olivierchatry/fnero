@@ -1,6 +1,6 @@
-// CPU logic of the venue port (no GPU device): theme selection, placements, floodlights, motion and
-// atmosphere of render/voxel_environment + render/venue_motion. No vitest counterpart; these guard
-// the seeded-random order and the TS constants that the screenshots only show indirectly.
+// CPU logic of the venues (no GPU device): theme selection, placements, floodlights, motion and
+// atmosphere of render/voxel_environment + render/venue_motion. These guard
+// the seeded-random order and the constants that the screenshots only show indirectly.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -76,10 +76,10 @@ TEST_CASE("venue layouts are deterministic, finite and keep clear of the road") 
       CHECK(f.head.y == doctest::Approx(27.6));
       CHECK(f.target.y == 0);
     }
-    CHECK(a.hasLamps == (a.style == VenueStyle::city || a.style == VenueStyle::silence ||
+    CHECK((a.poles.count > 0) == (a.style == VenueStyle::city || a.style == VenueStyle::silence ||
                          a.style == VenueStyle::port || a.style == VenueStyle::fire || a.style == VenueStyle::wind));
-    CHECK(a.hasSearchlights == ((a.style == VenueStyle::city || a.style == VenueStyle::port) && a.glowCaps.count > 0));
-    if (a.hasStaticBeams) CHECK(a.staticBeams.count == (a.style == VenueStyle::fire ? 34u : 14u));
+    CHECK((a.searchlights.count > 0) == ((a.style == VenueStyle::city || a.style == VenueStyle::port) && a.glowCaps.count > 0));
+    if (a.staticBeams.count) CHECK(a.staticBeams.count == (a.style == VenueStyle::fire ? 34u : 14u));
     CHECK(a.floodIntensity == (a.isNight ? 750 : 300));
   }
 }
@@ -200,7 +200,7 @@ TEST_CASE("Mute City variants colour the same skyline with different cartridge p
   CHECK(day.sky != night.sky);
 }
 
-TEST_CASE("venue atmosphere follows the TS table and the Mute City I override") {
+TEST_CASE("venue atmosphere follows its table and the Mute City I override") {
   const VenueLayout day = buildVenueLayout(rom().decodeTrack(0));  // Mute City I
   CHECK_FALSE(day.isNight);
   CHECK(day.atmosphere.bloom == doctest::Approx(0.23));
@@ -244,7 +244,7 @@ TEST_CASE("venue motion fills its instances and wraps around the player") {
 
 TEST_CASE("searchlights sweep upward from their glow caps") {
   VenueLayout L = buildVenueLayout(rom().decodeTrack(6));  // Port Town I
-  REQUIRE(L.hasSearchlights);
+  REQUIRE(L.searchlights.count > 0);
   L.update(3.0, 0, 0);
   for (size_t i = 0; i < L.sweeps.size(); i++) {
     const glm::mat4& m = L.searchlights.matrices[i];

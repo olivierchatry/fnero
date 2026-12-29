@@ -1,19 +1,16 @@
 #pragma once
-// Port of src/render/voxelEnvironment.ts: per-venue theme, atmosphere, floor, voxel landmarks, sky
-// voxels, lamp posts, stadium floodlights, searchlights, static light pillars and venue motion.
+// Per-venue theme, atmosphere, floor, voxel landmarks, sky voxels, lamp posts,
+// stadium floodlights, searchlights, static light pillars and venue motion.
 //
 // Contract:
-// - findLampPosts / getVenueTheme / buildVenueLayout are pure CPU code. The native renderer
-//   adds the ROM horizon and detailed landmarks without changing the random sequence for lights
-//   and traffic. VenueLayout::update() advances the CPU animation state.
-// - buildVenueEnvironment(dev, track) = the TS function: a VenueEnvironment (the layout + its GPU
-//   meshes, textures and materials). TS `group` is replaced by explicit draw calls, in three's order:
-//     drawShadowCasters  -> in the sun ShadowMap pass (castShadow: lamp poles/arms, masts, panels)
+// - findLampPosts / getVenueTheme / buildVenueLayout are pure CPU code. VenueLayout::update() advances the
+//   CPU animation state.
+// - VenueEnvironment(dev, layout) is the layout + its GPU meshes, textures and materials:
+//     drawShadowCasters  -> in the sun ShadowMap pass (lamp poles/arms, masts, panels)
 //     drawOpaque         -> scene pass, opaque list (floor, landmarks, lamps, motion, ROM horizon)
 //     drawTransparent    -> scene pass after all opaque objects (fallback sky voxels, light pools, beams)
 //   VenueEnvironment::update() records instance/uv uploads, so call it outside any open gfx::Pass.
-// - Colours are linear (THREE.Color working space). World units: TILE_WORLD_SIZE per Mode 7 tile.
-#include <algorithm>
+// - Colours are linear. World units: TILE_WORLD_SIZE per Mode 7 tile.
 #include <array>
 #include <cstdint>
 #include <glm/glm.hpp>
@@ -33,15 +30,17 @@ namespace fnero {
 enum class VenueStyle { city, ocean, desert, wind, silence, port, canyon, ice, fire };
 
 /** Post-process atmosphere tuning per venue (see post_fx.h). */
-struct VenueAtmosphere {
-  glm::vec3 skyTop, skyHorizon, fogColor, heightFogColor;
-  SkyBands skyBands{};
+struct AtmosphereScalars {
   float fogDensity, heightFog, heightFalloff;
   /** Radians above the horizon of the visual sun/moon driving god rays & scattering. */
   float sunElevation;
   float sunIntensity, godRays, sunDisc, haze, bloom;
   /** Extinction per unit of the fluid-simulated ground fog slab (0 disables). */
   float groundFog;
+};
+struct VenueAtmosphere : AtmosphereScalars {
+  glm::vec3 skyTop, skyHorizon, fogColor, heightFogColor;
+  SkyBands skyBands{};
   glm::vec3 groundFogColor;
   /** Thin everywhere-haze that makes floodlight cones visible in the raymarch. */
   float volumeHaze;
@@ -80,8 +79,7 @@ struct Floodlight {
 
 /** Intensity of a light picked among the nearest few: 0 at `cut`, the distance where it enters or leaves the set. */
 inline float nearestFade(double distance, double cut) {
-  const double t = std::clamp((cut - distance) / (cut * 0.45), 0.0, 1.0);
-  return float(t * t * (3 - 2 * t));
+  return float(1 - glm::smoothstep(cut * 0.55, cut, distance));
 }
 
 /** The floodlights that light the road for real (SpotLights), nearest to (x, z) first, `fade` 0..1. */
@@ -91,7 +89,7 @@ struct NearFlood {
 };
 std::vector<NearFlood> nearestFloods(const std::vector<Floodlight>& floods, double x, double z);
 
-/** CPU contents of one THREE.InstancedMesh: matrices, instance colours, drawn count. */
+/** The instances of one mesh: matrices, colours, drawn count. */
 struct InstanceData {
   std::vector<glm::mat4> matrices;
   std::vector<glm::vec3> colors;
@@ -110,10 +108,9 @@ struct VenueLayout {
   VenueTheme theme;
   VenueStyle style;
   bool urban, isNight;
-  double centerX, centerZ, spanX, spanZ, floorY;
+  double centerX, centerZ, floorY;
 
-  // Outputs of the TS VenueEnvironment.
-  glm::vec3 skyColor, fogColor, sunColor, ambientColor, groundColor, glowColor;
+  glm::vec3 skyColor, sunColor, ambientColor, groundColor, glowColor;
   VenueAtmosphere atmosphere;
   std::vector<Floodlight> floodlights;
   float floodIntensity;
@@ -137,11 +134,9 @@ struct VenueLayout {
   std::optional<glm::vec3> skullEye;
   InstanceData props, trim, glowCaps;  // building cores, solid details, emissive accents
   InstanceData sky{140};
-  bool hasLamps = false, hasFloods = false, hasSearchlights = false, hasStaticBeams = false;
   InstanceData poles, arms, heads, pools, cones;
   InstanceData masts, panels, bulbs, fpools, fcones;
   InstanceData searchlights, staticBeams;
-  PoolMaterial poolMat, floodPoolMat;
   BeamMaterial coneMat, fconeMat, searchMat, staticMat;
 
   struct Sweep {
@@ -152,8 +147,8 @@ struct VenueLayout {
 
   // Animated state written by update().
   float horizonTime = 0;
-  double skyOffsetX = 0;                   // skyInst.position.x
-  glm::dvec2 floorUvOffset{0.0};           // floorTex.offset (crust + glow for fire)
+  double skyOffsetX = 0;                   // of the drifting sky voxels
+  glm::dvec2 floorUvOffset{0.0};           // crust and glow for fire
 
   void update(double timeSec, double x, double z);
   glm::vec3 horizonCenter(const glm::vec3& camera) const;
@@ -164,25 +159,22 @@ VenueLayout buildVenueLayout(const DecodedTrack& track);
 // Populate the three shared box batches from the seeded building plots.
 void buildLandmarkInstances(VenueLayout& layout, const DecodedTrack& track);
 
+using PixelSampler = gfx::GpuHandle<SDL_GPUSampler, SDL_ReleaseGPUSampler>;
+
 class VenueEnvironment : public VenueLayout {
  public:
   VenueEnvironment(gfx::Device& dev, VenueLayout layout);
-  ~VenueEnvironment();
-  VenueEnvironment(const VenueEnvironment&) = delete;
-  VenueEnvironment& operator=(const VenueEnvironment&) = delete;
 
   void update(double timeSec, double x, double z);
   void drawShadowCasters(gfx::Pass& pass, const gfx::RenderTarget& target, gfx::MeshRenderer& renderer);
   void drawOpaque(gfx::Pass& pass, const gfx::RenderTarget& target, gfx::MeshRenderer& renderer,
                   const gfx::Camera& camera);
   void drawTransparent(gfx::Pass& pass, const gfx::RenderTarget& target, gfx::MeshRenderer& renderer);
-  void dispose() {}  // RAII
 
  private:
   void uploadFloorUvs();
   gfx::Device* dev_;
-  SDL_GPUSampler* pixelRepeat_ = nullptr;  // nearest mag, trilinear min, repeat (floor)
-  SDL_GPUSampler* pixelClamp_ = nullptr;   // nearest mag, trilinear min, clamp (windows)
+  PixelSampler pixelRepeat_, pixelClamp_;  // the floor, the windows
   gfx::Texture floorTex_, windowsTex_, claddingTex_, crustTex_, lavaGlowTex_;
   gfx::Geometry floorGeo_;
   glm::dvec2 uploadedUvOffset_{0.0};

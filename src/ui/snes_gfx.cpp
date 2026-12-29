@@ -45,7 +45,8 @@ void SnesCanvas::clear(uint32_t rgba) { std::fill(px_.begin(), px_.end(), rgba);
 
 void SnesCanvas::fill(int x, int y, int w, int h, uint32_t rgba) {
   const int x0 = std::max(0, x), y0 = std::max(0, y), x1 = std::min(width_, x + w), y1 = std::min(height_, y + h);
-  for (int yy = y0; yy < y1; yy++) std::fill_n(&px_[size_t(yy) * size_t(width_) + size_t(x0)], std::max(0, x1 - x0), rgba);
+  if (x0 >= x1) return;
+  for (int yy = y0; yy < y1; yy++) std::fill_n(&px_[size_t(yy) * size_t(width_) + size_t(x0)], x1 - x0, rgba);
 }
 
 void SnesCanvas::tile(int x, int y, const Tile& t, const SnesPalette& pal, bool hflip, bool vflip) {

@@ -1,5 +1,4 @@
 #pragma once
-// Port of src/engine/wallCollision.ts.
 #include <cstdint>
 #include <vector>
 

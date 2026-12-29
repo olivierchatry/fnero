@@ -74,7 +74,7 @@ Hull trafficHull(const std::array<RGB, 16>& palette, bool explosive) {
   return hull;
 }
 
-// --- Task 12: fine render hulls ----------------------------------------------------------------
+// --- Fine render hulls ------------------------------------------------------------------------
 
 // trafficHull() evaluated on a grid `res` times finer, from the continuous shape its integer loops
 // sample: the elliptic deck, the swept-in nose and tail, the canopy, the rear bar and the nozzles.
@@ -300,20 +300,29 @@ void fitToCoarseHull(Hull& fine, const Hull& coarse, int res) {
     // Clear fine voxels outside the hull. A fine voxel inside a filled coarse voxel is inside already.
     for (int fy = 0; fy < fine.grid.height; fy++) {
       for (int fz = 0; fz < fd; fz++) {
+        int64_t low = 0, high = -1;  // of the row inside every plane
+        bool clipped = false;
         for (int fx = 0; fx < fw; fx++) {
           uint32_t& cell = fine.cells[(static_cast<size_t>(fy) * fd + fz) * fw + fx];
           if (!cell) continue;
           const size_t parent = (static_cast<size_t>(fy / res) * depth + fz / res) * width + fx / res;
           if (part[parent] != p || coarse.cells[parent]) continue;
-          for (const Plane& plane : planes) {
-            const P3& nm = plane.n;
-            const int64_t reach = dot(nm, {fx, fy, fz}) + std::max<int64_t>(0, nm.x) + std::max<int64_t>(0, nm.y) +
-                                  std::max<int64_t>(0, nm.z);
-            if (reach > plane.d * res) {
-              cell = 0;
-              break;
+          if (!clipped) {
+            clipped = true, high = fw - 1;
+            for (const Plane& plane : planes) {
+              const P3& nm = plane.n;
+              const int64_t room = plane.d * res - dot(nm, {0, fy, fz}) - std::max<int64_t>(0, nm.x) -
+                                   std::max<int64_t>(0, nm.y) - std::max<int64_t>(0, nm.z);  // for nm.x * fx
+              if (nm.x < 0) {
+                if (room < 0) low = std::max(low, (room + nm.x + 1) / nm.x);  // rounded up
+              } else if (room < 0) {
+                high = -1;
+              } else if (nm.x > 0) {
+                high = std::min(high, room / nm.x);
+              }
             }
           }
+          if (fx < low || fx > high) cell = 0;
         }
       }
     }
@@ -362,7 +371,7 @@ std::vector<HullPart> splitParts(const VoxelGrid& hull, const std::vector<Rudder
   const VoxelSize& grid = hull.grid;
   std::vector<HullPart> result(1);
   for (const auto& [left, right, base, top, hinge] : rudders) {
-    // C++ only (ROM hardening): never copy outside the grid, whatever the sprites produced.
+    // Never copy outside the grid, whatever the sprites produced.
     if (left < 0 || right > grid.width || left >= right || base < 0 || top > grid.height || base >= top ||
         hinge < 0 || hinge >= grid.depth || fixed.size() != size_t(grid.width) * grid.height * grid.depth)
       throw std::runtime_error("F-Zero ROM machine rudder outside hull");

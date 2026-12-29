@@ -8,7 +8,7 @@ InputManager::~InputManager() {
   if (pad) SDL_CloseGamepad(pad);
 }
 
-void InputManager::onKeyDown(SDL_Scancode code, bool) {
+void InputManager::onKeyDown(SDL_Scancode code) {
   // A held key repeats with `code` already in the set, so only a fresh press latches the S-Jet.
   if (!has(code) && (code == SDL_SCANCODE_SPACE || code == SDL_SCANCODE_LSHIFT || code == SDL_SCANCODE_RSHIFT)) {
     boostLatched = true;
@@ -18,9 +18,9 @@ void InputManager::onKeyDown(SDL_Scancode code, bool) {
 
 void InputManager::handleEvent(const SDL_Event& e) {
   switch (e.type) {
-    case SDL_EVENT_KEY_DOWN: onKeyDown(e.key.scancode, e.key.repeat); break;
+    case SDL_EVENT_KEY_DOWN: onKeyDown(e.key.scancode); break;
     case SDL_EVENT_KEY_UP: keys.erase(e.key.scancode); break;
-    case SDL_EVENT_WINDOW_FOCUS_LOST: keys.clear(); break;  // window 'blur'
+    case SDL_EVENT_WINDOW_FOCUS_LOST: keys.clear(); break;
     case SDL_EVENT_GAMEPAD_ADDED:
       if (!pad) pad = SDL_OpenGamepad(e.gdevice.which);
       break;
@@ -29,7 +29,7 @@ void InputManager::handleEvent(const SDL_Event& e) {
         SDL_CloseGamepad(pad);
         pad = nullptr;
         int count = 0;
-        if (SDL_JoystickID* ids = SDL_GetGamepads(&count)) {  // navigator.getGamepads()[0]
+        if (SDL_JoystickID* ids = SDL_GetGamepads(&count)) {
           if (count > 0) pad = SDL_OpenGamepad(ids[0]);
           SDL_free(ids);
         }
@@ -57,8 +57,7 @@ PlayerInput InputManager::poll() {
   if (pad) {
     auto axis = [&](SDL_GamepadAxis a) { return std::clamp(SDL_GetGamepadAxis(pad, a) / 32767.0, -1.0, 1.0); };
     auto button = [&](SDL_GamepadButton b) { return SDL_GetGamepadButton(pad, b); };
-    // Standard-mapping triggers are analog buttons; Chromium reports them pressed past the XInput
-    // trigger threshold (30 / 255).
+    // The triggers are analog: pressed past the XInput threshold.
     auto trigger = [&](SDL_GamepadAxis a) { return axis(a) > 30.0 / 255.0; };
     const double axX = axis(SDL_GAMEPAD_AXIS_LEFTX);
     const double axY = axis(SDL_GAMEPAD_AXIS_LEFTY);

@@ -1,6 +1,5 @@
 #include "render/object3d.h"
 
-#include <algorithm>
 #include <cmath>
 
 namespace fnero {
@@ -14,61 +13,24 @@ glm::dvec3 colorFromHex(uint32_t hex) {
           srgbToLinear((hex & 255) / 255.0)};
 }
 
-Quaternion quaternionFromEuler(const glm::dvec3& e) {
-  const double c1 = std::cos(e.x / 2), c2 = std::cos(e.y / 2), c3 = std::cos(e.z / 2);
-  const double s1 = std::sin(e.x / 2), s2 = std::sin(e.y / 2), s3 = std::sin(e.z / 2);
-  return {s1 * c2 * c3 + c1 * s2 * s3, c1 * s2 * c3 - s1 * c2 * s3, c1 * c2 * s3 + s1 * s2 * c3,
-          c1 * c2 * c3 - s1 * s2 * s3};
+glm::dquat quaternionFromEuler(const glm::dvec3& e) {
+  const glm::dvec3 c = glm::cos(e / 2.0), s = glm::sin(e / 2.0);
+  return {c.x * c.y * c.z - s.x * s.y * s.z, s.x * c.y * c.z + c.x * s.y * s.z, c.x * s.y * c.z - s.x * c.y * s.z,
+          c.x * c.y * s.z + s.x * s.y * c.z};
 }
 
-Quaternion quaternionFromUnitVectors(const glm::dvec3& from, const glm::dvec3& to) {
-  double r = glm::dot(from, to) + 1;
-  Quaternion q;
-  if (r < 1e-8) {
-    // vFrom and vTo point in opposite directions
-    r = 0;
-    if (std::abs(from.x) > std::abs(from.z)) q = {-from.y, from.x, 0, r};
-    else q = {0, -from.z, from.y, r};
-  } else {
-    q = {from.y * to.z - from.z * to.y, from.z * to.x - from.x * to.z, from.x * to.y - from.y * to.x, r};
-  }
-  double l = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
-  if (l == 0) return {0, 0, 0, 1};
-  l = 1 / l;
-  return {q.x * l, q.y * l, q.z * l, q.w * l};
+glm::dquat quaternionFromUnitVectors(const glm::dvec3& from, const glm::dvec3& to) {
+  const double r = glm::dot(from, to) + 1;
+  if (r >= 1e-8) return glm::normalize(glm::dquat(r, glm::cross(from, to)));
+  // Opposite directions: half a turn around any axis across them.
+  return glm::normalize(std::abs(from.x) > std::abs(from.z) ? glm::dquat(0, -from.y, from.x, 0) : glm::dquat(0, 0, -from.z, from.y));
 }
 
-glm::dmat4 composeMatrix(const glm::dvec3& position, const Quaternion& q, const glm::dvec3& s) {
-  const double x2 = q.x + q.x, y2 = q.y + q.y, z2 = q.z + q.z;
-  const double xx = q.x * x2, xy = q.x * y2, xz = q.x * z2;
-  const double yy = q.y * y2, yz = q.y * z2, zz = q.z * z2;
-  const double wx = q.w * x2, wy = q.w * y2, wz = q.w * z2;
-  glm::dmat4 m(1.0);
-  m[0] = {(1 - (yy + zz)) * s.x, (xy + wz) * s.x, (xz - wy) * s.x, 0};
-  m[1] = {(xy - wz) * s.y, (1 - (xx + zz)) * s.y, (yz + wx) * s.y, 0};
-  m[2] = {(xz + wy) * s.z, (yz - wx) * s.z, (1 - (xx + yy)) * s.z, 0};
-  m[3] = {position.x, position.y, position.z, 1};
-  return m;
+glm::dmat4 composeMatrix(const glm::dvec3& position, const glm::dquat& q, const glm::dvec3& s) {
+  const glm::dmat3 m = glm::mat3_cast(q);
+  return {glm::dvec4(m[0] * s.x, 0), glm::dvec4(m[1] * s.y, 0), glm::dvec4(m[2] * s.z, 0), glm::dvec4(position, 1)};
 }
 
-glm::dvec3 transformDirection(const glm::dvec3& v, const glm::dmat4& m) {
-  const glm::dvec3 d(m[0][0] * v.x + m[1][0] * v.y + m[2][0] * v.z, m[0][1] * v.x + m[1][1] * v.y + m[2][1] * v.z,
-                     m[0][2] * v.x + m[1][2] * v.y + m[2][2] * v.z);
-  const double len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
-  return d * (1 / (len != 0 ? len : 1));
-}
-
-Box3& Box3::expandByGeometry(const gfx::Geometry& geometry, const glm::dmat4& e) {
-  for (const glm::vec3& p : geometry.positions) {
-    const double x = p.x, y = p.y, z = p.z;
-    const double w = 1 / (e[0][3] * x + e[1][3] * y + e[2][3] * z + e[3][3]);
-    const glm::dvec3 v((e[0][0] * x + e[1][0] * y + e[2][0] * z + e[3][0]) * w,
-                       (e[0][1] * x + e[1][1] * y + e[2][1] * z + e[3][1]) * w,
-                       (e[0][2] * x + e[1][2] * y + e[2][2] * z + e[3][2]) * w);
-    min = glm::min(min, v);
-    max = glm::max(max, v);
-  }
-  return *this;
-}
+glm::dvec3 transformDirection(const glm::dvec3& v, const glm::dmat4& m) { return glm::normalize(glm::dmat3(m) * v); }
 
 }  // namespace fnero

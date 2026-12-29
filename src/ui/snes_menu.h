@@ -7,23 +7,29 @@
 // Contract:
 // - Layouts and ROM locations come from Snes9x captures of both cartridges (VRAM, CGRAM and OAM at
 //   each screen). Everything drawn is read from the loaded ROM at those locations.
-// - update() turns one key press into navigation and appends the same UiActions the mouse menu
-//   used (tabGp / tabPractice / machine / rival / league / track / difficulty / startRace, plus
-//   toggleHz, toggleMute, switchRom and browseRom on the title screen), so the app keeps one code
-//   path for selections.
+// - update() turns one key press into navigation and appends UiActions for the app to carry out:
+//   tabGp / tabPractice / machine / rival / league / track / difficulty / startRace, plus toggleHz,
+//   toggleMute, switchRom and browseRom on the title screen.
 // - draw() paints the 256x224 screen at (ox, oy) of the canvas. The title and course screens leave the
 //   canvas transparent so the live 3D track shows through (showsTrack()); the other screens are on
 //   black, as on the SNES.
-#include <span>
-#include <string_view>
 #include <vector>
 
 #include "engine/fzero_race.h"
 #include "rom/fzero_rom_parser.h"
 #include "ui/snes_gfx.h"
-#include "ui/theme.h"
 
 namespace fnero::ui {
+
+// What a key press or a click asks of the app.
+struct UiAction {
+  enum Kind {
+    browseRom, switchRom, toggleHz, toggleMute,
+    tabGp, tabPractice, league, track, difficulty, machine, rival, startRace,
+    resultPrimary, resultRetry, resultMenu,
+  } kind;
+  int value = 0;
+};
 
 struct SnesMenuInput {
   bool up = false, down = false, left = false, right = false, confirm = false, back = false;
@@ -58,18 +64,5 @@ class SnesMenu {
   int cursor_ = 0;  // title: 0 GP / 1 practice; car: slot; select: row
   bool yes_ = true;
 };
-
-// Shared with the HUD: the cartridge's menu tile sheet and its text helpers.
-namespace snes {
-inline constexpr size_t kMenuSheet = 0x76800;     // 3bpp, 256 tiles
-inline constexpr size_t kMenuPalettes = 0x76100;  // 8 BG palettes of 16 colours
-// The 8x16 menu font (A-Z), 8 px per character; other characters leave a gap.
-void bigText(SnesCanvas& c, std::span<const uint8_t> rom, int x, int y, std::string_view s, const SnesPalette& p);
-// The 8x8 menu font (A-Z).
-void smallText(SnesCanvas& c, std::span<const uint8_t> rom, int x, int y, std::string_view s, const SnesPalette& p);
-void menuTile(SnesCanvas& c, std::span<const uint8_t> rom, int x, int y, int tile, const SnesPalette& p,
-              bool hflip = false, bool vflip = false);
-SnesPalette menuPalette(std::span<const uint8_t> rom, int index);
-}  // namespace snes
 
 }  // namespace fnero::ui

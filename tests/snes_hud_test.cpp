@@ -40,6 +40,15 @@ Band signBand(const RaceSession& s) {
 RaceSession newRace() { return createRaceSession(rom(), 0, 0, GameMode::grand_prix, Difficulty::beginner); }
 }  // namespace
 
+TEST_CASE("a rectangle beside the canvas draws nothing") {
+  ui::SnesCanvas c;
+  c.resize(8, 8);
+  c.fill(12, 7, 4, 4, 1), c.fill(-9, 0, 4, 4, 1), c.fill(0, 8, 8, 8, 1);
+  CHECK(std::count(c.data(), c.data() + 64, 0u) == 64);
+  c.fill(6, 7, 4, 4, 1);
+  CHECK(std::count(c.data(), c.data() + 64, 1u) == 2);
+}
+
 TEST_CASE("READY stays on screen without blinking from the first countdown tick to the green light") {
   RaceSession s = newRace();
   CHECK(signBand(s).empty());  // the camera is still circling down

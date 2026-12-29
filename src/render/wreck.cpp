@@ -21,13 +21,8 @@ constexpr double REACTOR = 0.98;  // it goes last, as time starts again
 // Then it coughs and dies: when, and how strongly.
 constexpr std::array<glm::dvec2, 3> COUGHS{{{1.75, 1.0}, {2.35, 0.6}, {3.15, 0.3}}};
 
-double smooth(double x, double low, double high) {
-  const double t = std::clamp((x - low) / (high - low), 0.0, 1.0);
-  return t * t * (3 - 2 * t);
-}
-
 /** Speed of time for the debris: full in the blast, then it nearly stops, then everything falls. */
-double pace(double age) { return 1 - 0.82 * smooth(age, 0.10, 0.24) * (1 - smooth(age, 0.85, 1.45)); }
+double pace(double age) { return 1 - 0.82 * glm::smoothstep(0.10, 0.24, age) * (1 - glm::smoothstep(0.85, 1.45, age)); }
 
 uint32_t hash(uint32_t x, uint32_t y, uint32_t z) {
   uint32_t h = x * 73856093u ^ y * 19349663u ^ z * 83492791u;
@@ -114,11 +109,12 @@ WreckParts breakHull(const Hull& hull, double voxel) {
     const glm::ivec3 c = at(i);
     double best = std::numeric_limits<double>::infinity();
     for (size_t s = 0; s < seeds.size(); s++) {
-      const glm::dvec3 to = glm::dvec3(c) - glm::dvec3(seeds[s]);
+      const double straight = glm::length(glm::dvec3(c) - glm::dvec3(seeds[s])) * std::sqrt(seeds[s].w);
+      if (straight >= best) continue;  // the noise only adds to it
       const uint32_t salt = uint32_t(s) * 977;
       const double rough = hash(uint32_t(c.x / 2) + salt, uint32_t(c.y / 2), uint32_t(c.z / 2)) % 1000 / 1000.0 * 1.6 +
                            hash(uint32_t(c.x / 5) + salt, uint32_t(c.y / 5), uint32_t(c.z / 5)) % 1000 / 1000.0 * 3.0;
-      const double distance = glm::length(to) * std::sqrt(seeds[s].w) + rough;
+      const double distance = straight + rough;
       if (distance < best) best = distance, owner[i] = int(s);
     }
   }
@@ -151,6 +147,7 @@ WreckParts breakHull(const Hull& hull, double voxel) {
   constexpr std::array<double, 6> SHADE{0.82, 0.9, 0.65, 1, 0.86, 0.94};  // as hullGeometry()
   const glm::dvec3 CORE = colorFromHex(0x30333c);
   std::vector<int> away(cells.size(), -1);  // cells from the cut
+  std::vector<int> cornerOf(size_t(w + 1) * (h + 1) * (d + 1), -1);  // the last piece with a vertex there
   for (const int id : order) {
     const std::vector<size_t>& m = members[size_t(id)];
     glm::ivec3 low(std::numeric_limits<int>::max()), high(-1);
@@ -175,6 +172,7 @@ WreckParts breakHull(const Hull& hull, double voxel) {
     out.half = glm::dvec3(high - low) * 0.5 * parts.voxel;
     out.voxels = m.size();
     gfx::Geometry& geo = out.geometry;
+    std::vector<glm::vec3> corners;  // its vertices, each once
     for (const size_t i : m) {
       const glm::ivec3 c = at(i);
       const uint32_t dice = hash(uint32_t(c.x), uint32_t(c.y), uint32_t(c.z));
@@ -199,6 +197,8 @@ WreckParts breakHull(const Hull& hull, double voxel) {
           p[u] += corner == 1 || corner == 2;
           p[v] += corner >= 2;
           geo.positions.push_back(glm::vec3((p - middle) * parts.voxel));
+          int& last = cornerOf[(size_t(p.y) * (d + 1) + size_t(p.z)) * (w + 1) + size_t(p.x)];
+          if (last != id) last = id, corners.push_back(geo.positions.back());
           geo.normals.push_back(normal);
           geo.colors.push_back(glm::vec4(shaded, 1));
           geo.uvs.push_back({(float(heat) * (HEAT_STEPS - 1) + 0.5f) / HEAT_STEPS, row});
@@ -212,7 +212,7 @@ WreckParts breakHull(const Hull& hull, double voxel) {
         for (int z = -2; z <= 2; z++) {
           if (std::max({std::abs(x), std::abs(y), std::abs(z)}) != 2) continue;
           const glm::vec3 dir(x, y, z);
-          const glm::dvec3 foot(*std::max_element(geo.positions.begin(), geo.positions.end(), [&](const glm::vec3& a, const glm::vec3& b) { return glm::dot(a, dir) < glm::dot(b, dir); }));
+          const glm::dvec3 foot(*std::max_element(corners.begin(), corners.end(), [&](const glm::vec3& a, const glm::vec3& b) { return glm::dot(a, dir) < glm::dot(b, dir); }));
           if (std::find(out.feet.begin(), out.feet.end(), foot) == out.feet.end()) out.feet.push_back(foot);
         }
     parts.pieces.push_back(std::move(out));
@@ -283,6 +283,7 @@ void Wreck::ember(const glm::dvec3& at, double heat) {
 
 void Wreck::start(const glm::dmat4& hull, const glm::dvec3& engine) {
   clear();
+  rng_.seed(0xdead);  // every crash alike
   active_ = true;
   age_ = time_ = emberDebt_ = hitBottom_ = kick_ = 0;
   engine_ = engine / std::max({engine.r, engine.g, engine.b, 1e-3});
@@ -390,7 +391,7 @@ void Wreck::update(double dt, const glm::dvec3& origin, const glm::dvec2& wind, 
   }
 
   // Embers rise from the keel and from the pieces, fewer and fewer.
-  emberDebt_ += dt * 420 * smooth(age_, 0.9, 1.6) * std::exp(-age_ / 4.0);
+  emberDebt_ += dt * 420 * glm::smoothstep(0.9, 1.6, age_) * std::exp(-age_ / 4.0);
   for (; emberDebt_ >= 1; emberDebt_--) {
     const size_t i = random() < 0.5 ? 0 : size_t(random() * double(parts_.pieces.size()));
     if (i >= parts_.pieces.size()) continue;
@@ -462,9 +463,13 @@ void WreckRenderer::upload(const Wreck& wreck, const glm::vec3& camera) {
   }
   heat_.upload(heat.data());
 
-  painted_.count = glowing_.count = 0;
+  struct Batch {
+    std::vector<glm::mat4> matrices;
+    std::vector<glm::vec3> colors;
+  } painted, glowing;
+  for (Batch* b : {&painted, &glowing}) b->matrices.reserve(wreck.cubes().size()), b->colors.reserve(wreck.cubes().size());
   const float blaze = float(1 + 1.6 * std::exp(-wreck.age() / 0.3));
-  const double shine = 0.45 + 0.6 * smooth(wreck.age(), 1, 3.2);  // as the world around darkens
+  const double shine = 0.45 + 0.6 * glm::smoothstep(1.0, 3.2, wreck.age());  // as the world around darkens
   for (const Wreck::Cube& c : wreck.cubes()) {
     if (c.age >= c.life) continue;
     const double left = 1 - c.age / c.life;
@@ -473,24 +478,24 @@ void WreckRenderer::upload(const Wreck& wreck, const glm::vec3& camera) {
     if (c.kind == Wreck::Cube::fire) heat *= std::pow(left, 0.55), size *= std::min(1.0, 0.5 + c.age * 9) * std::sqrt(left);
     else if (c.kind == Wreck::Cube::spark) heat *= std::sqrt(left), size *= 0.3 + 0.7 * left;
     else if (c.kind == Wreck::Cube::ember) heat *= std::pow(left, 0.35) * (0.86 + 0.14 * std::sin(c.age * 11 + c.yaw * 5)), size *= std::min(1.0, left * 3);
-    size *= smooth(glm::length(c.pos - glm::dvec3(camera)), 2, 7);  // none in the face
+    size *= glm::smoothstep(2.0, 7.0, glm::length(c.pos - glm::dvec3(camera)));  // none in the face
     if (size <= 0) continue;
     if (c.kind == Wreck::Cube::spark) m = streakMatrix(c.pos, c.vel, size, 0.035);
     else m = composeMatrix(c.pos, quaternionFromEuler({c.tilt, c.yaw, 0}), glm::dvec3(size));
     const bool cold = c.kind == Wreck::Cube::chip && heat < 0.22;
-    gfx::InstancedMesh& to = cold ? painted_ : glowing_;
-    to.setMatrixAt(to.count, glm::mat4(m));
+    Batch& to = cold ? painted : glowing;
+    to.matrices.push_back(glm::mat4(m));
     // Paint shines a little by itself: against the sun it would be black crumbs.
     const glm::vec3 paint = c.kind == Wreck::Cube::chip ? glm::vec3(c.color * (shine * std::max(0.0, 1 - heat / 0.22))) : glm::vec3(0.0f);
-    to.setColorAt(to.count++, paint + heatColor(heat) * blaze);
+    to.colors.push_back(paint + heatColor(heat) * blaze);
   }
-  painted_.upload();
-  glowing_.upload();
+  painted_.upload(painted.matrices, painted.colors);
+  glowing_.upload(glowing.matrices, glowing.colors);
 }
 
 void WreckRenderer::drawShadowCasters(gfx::Pass& pass, const gfx::RenderTarget& target, gfx::MeshRenderer& renderer) const {
   for (size_t i = 0; i < pieces_.size(); i++) renderer.drawDepth(pass, target, pieces_[i], matrices_[i]);
-  if (painted_.count) renderer.drawDepth(pass, target, painted_, glm::mat4(1.0f));
+  renderer.drawDepth(pass, target, painted_, glm::mat4(1.0f));
 }
 
 void WreckRenderer::drawOpaque(gfx::Pass& pass, const gfx::RenderTarget& target, gfx::MeshRenderer& renderer) const {
@@ -501,8 +506,8 @@ void WreckRenderer::drawOpaque(gfx::Pass& pass, const gfx::RenderTarget& target,
   paint.clearcoatRoughness = 0.3f;
   gfx::BasicMaterial glow;
   glow.vertexColors = true;
-  if (painted_.count) renderer.draw(pass, target, painted_, glm::mat4(1.0f), glow);
-  if (glowing_.count) renderer.draw(pass, target, glowing_, glm::mat4(1.0f), glow);
+  renderer.draw(pass, target, painted_, glm::mat4(1.0f), glow);
+  renderer.draw(pass, target, glowing_, glm::mat4(1.0f), glow);
   paint.vertexColors = true;
   paint.emissive = glm::vec3(1.0f);
   paint.emissiveMap = &heat_;

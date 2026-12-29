@@ -1,5 +1,5 @@
 #pragma once
-// Port of src/render/racePoses.ts. Pure logic (no GPU).
+// Smooth poses between two simulation ticks. Pure logic (no GPU).
 #include <cstdint>
 #include <glm/vec2.hpp>
 #include <span>
@@ -13,12 +13,11 @@ namespace fnero {
 
 struct VoxelHovercraftRig;
 
-// TS `HullPose & { speed: number }`.
 struct RacePose : HullPose {
   double speed = 0;
 };
 
-// The `readonly RacePose[]` that RacePoses.frame returns. It views the poses as HullPose so it can
+// What RacePoses.frame returns. It views the poses as HullPose so it can
 // be passed straight to hullContact / solveHullContacts (a span of a derived type would not convert).
 class RacePoseFrame {
  public:
@@ -52,7 +51,7 @@ class RacePoses {
   RacePoseFrame frame(const FZeroRomData& rom, double alpha);
 
  private:
-  // C++ only: the push on the player, smoothed, and how far the drawn machine is off the real one, px.
+  // The push on the player, smoothed, and how far the drawn machine is off the real one, px.
   struct Push {
     glm::dvec2 smooth{0.0}, offset{0.0};
   };

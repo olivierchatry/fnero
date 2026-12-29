@@ -12,7 +12,6 @@ constexpr double SPC_RATE = 32000;
 }
 
 SoundProgram readSoundProgram(std::span<const uint8_t> rom, const TrackMetadata* track) {
-  // DataView.getUint16 throws on an out-of-range offset.
   const auto getUint16 = [&](size_t at) -> int32_t {
     if (at + 2 > rom.size()) throw std::runtime_error("ROM too small for the SPC upload");
     return rom[at] | rom[at + 1] << 8;
@@ -78,11 +77,6 @@ const short* SpcPlayer::render(int32_t frames) {
 void SpcPlayer::message(const AudioMessage& msg) {
   if (msg.type == AudioMessage::Type::unload) {
     loaded = false;
-    paused = true;
-    return;
-  }
-  if (msg.type == AudioMessage::Type::pause) {
-    paused = msg.paused;
     return;
   }
   if (msg.type == AudioMessage::Type::load) {
@@ -93,7 +87,6 @@ void SpcPlayer::message(const AudioMessage& msg) {
     for (int i = 0; i < 5; i++) render(1024);
     position = BLOCK;
     left = right = 0;
-    paused = false;
     loaded = true;
   }
   if (!loaded) return;
@@ -101,7 +94,7 @@ void SpcPlayer::message(const AudioMessage& msg) {
 }
 
 void SpcPlayer::fill(std::span<float> l, std::span<float> r) {
-  if (paused || !loaded) {
+  if (!loaded) {
     std::fill(l.begin(), l.end(), 0.0f);
     std::fill(r.begin(), r.end(), 0.0f);
     return;
@@ -110,7 +103,7 @@ void SpcPlayer::fill(std::span<float> l, std::span<float> r) {
     if (position >= BLOCK) {
       position -= BLOCK;
       if (!render(BLOCK)) {
-        paused = true;
+        loaded = false;
         std::fill(l.begin() + i, l.end(), 0.0f);
         std::fill(r.begin() + i, r.end(), 0.0f);
         return;

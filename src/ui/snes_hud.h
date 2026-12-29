@@ -31,7 +31,7 @@ struct SnesHudView {
   int machine = 0;
   int boostCharges = 0;
   double recordSec = 0;  // Satellaview practice: the best race or the ghost's, in place of score and rank
-  std::string banner;  // announcements in the menu font; READY and GO!! come from the session
+  std::string banner;  // announcements; READY and GO!! come from the session
 };
 
 void drawSnesHud(SnesCanvas& c, const FZeroRomData& rom, const SnesHudView& v, const RaceSession& session);

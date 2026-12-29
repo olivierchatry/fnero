@@ -14,7 +14,6 @@
 #include <array>
 #include <cstdint>
 #include <span>
-#include <string_view>
 #include <vector>
 
 #include "gfx/device.h"
@@ -62,7 +61,6 @@ class SnesLayer {
   // Sizes `canvas` for a framebuffer of fbW x fbH pixels: the largest integer scale that shows a
   // whole 256x224 screen, and enough console pixels to cover the window at that scale.
   void layout(SnesCanvas& canvas, int fbW, int fbH);
-  int scale() const { return scale_; }
   // Origin of the centred 256x224 screen in canvas pixels.
   int originX() const { return ox_; }
   int originY() const { return oy_; }

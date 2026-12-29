@@ -1,5 +1,4 @@
-// Lamp-post case of tests/simulation.test.ts ("Full F-Zero 3D Voxel simulation & geometry
-// verification"), which exercises src/render/voxelEnvironment.ts (see simulation_test.cpp).
+// Where the lamp posts stand (render/voxel_environment.h).
 #include <doctest/doctest.h>
 
 #include <cmath>

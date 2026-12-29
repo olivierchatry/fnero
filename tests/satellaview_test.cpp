@@ -12,7 +12,6 @@
 #include "audio/spc_player.h"
 #include "engine/fzero_physics.h"
 #include "engine/fzero_race.h"
-#include "game/championship.h"
 #include "js_digest.h"
 #include "rom/fzero_rom_parser.h"
 #include "rom/machine_hulls.h"
@@ -39,6 +38,8 @@ const FZeroRomData& bs() {
 
 #define NEEDS_BS_ROM() \
   if (bsBytes().empty()) { MESSAGE("no BS F-Zero ROM: skipped"); return; }
+
+int hundredths(double sec) { return int(sec * 100 + 1e-6); }
 
 // The pad of a driver that aims two checkpoints ahead.
 PlayerInput chase(const RacerState& p, const DecodedTrack& track) {
@@ -67,7 +68,6 @@ TEST_CASE("satellaview: reads the machines, courses and ghosts of the BS cartrid
   for (int t = 0; t < 5; t++) {
     CAPTURE(t);
     const DecodedTrack& track = rom.decodeTrack(t);
-    CHECK(track.meta.league == League::ACE);
     CHECK(int(track.checkpoints.size()) == gates[size_t(t)]);
     CHECK(track.backdrop);
     // The last gate closes the circuit at the start line.
@@ -81,8 +81,8 @@ TEST_CASE("satellaview: reads the machines, courses and ghosts of the BS cartrid
   }
   CHECK_THROWS(rom.decodeTrack(5));
   CHECK(rom.machines[2].name == "LUNA BOMBER");
-  CHECK(rom.trackList[2].venueName == "Sand Ocean");
-  CHECK(rom.trackList[4].venueName == "Sand Ocean");
+  CHECK(VENUE_NAMES[size_t(rom.trackList[2].venueId)] == "Sand Ocean");
+  CHECK(VENUE_NAMES[size_t(rom.trackList[4].venueId)] == "Sand Ocean");
 }
 
 TEST_CASE("satellaview: accepts the dumps with a blank title or another region") {
@@ -180,11 +180,11 @@ TEST_CASE("satellaview: the ghost replays the cartridge's run and sets the time 
     REQUIRE(ghost.y == run[size_t(frame / 2)].y);
     REQUIRE(ghost.heading == run[size_t(frame / 2)].heading);
   }
-  CHECK(formatTime(s.player->raceTime) == "0'09\"00");
+  CHECK(hundredths(s.player->raceTime) == 900);
   CHECK(s.player->rank == 1);
   CHECK(s.recording.records.size() == 300);
   while (frame < int(run.size()) * 2) tick(), frame++;
-  CHECK(formatTime(s.player->raceTime) == "2'00\"33");  // the ghost's own time, on the frame its run ends
+  CHECK(hundredths(s.player->raceTime) == 12033);  // the ghost's own time, on the frame its run ends
   CHECK(s.player->rank == 1);
   tick();
   CHECK(s.player->rank == 2);

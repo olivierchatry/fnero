@@ -1,5 +1,5 @@
 // Shared header of the fluid passes (shaders/fog_*.comp): the air in a box around the player, one
-// invocation per cell. Began as the flat 2D fogFluid.ts and is 3D on purpose: air that rolls off a
+// invocation per cell. It is 3D on purpose: air that rolls off a
 // wingtip turns in the vertical plane, which a sheet of fog seen from above cannot hold.
 //
 // The cells hang in the drifting air, not in the world: the box follows the player in whole cells and
@@ -49,20 +49,6 @@ bool inBox(ivec3 i) { return all(greaterThanEqual(i, ivec3(0))) && all(lessThan(
 // A macro, not a function: the WGSL build (cmake/wgsl_source.cmake) cannot pass a sampler to a function.
 #define cellAt(tex, i) (inBox(i) ? texelFetch(tex, i, 0) : vec4(0.0))
 
-float hash2(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
-}
-float vnoise(vec2 p) {
-  vec2 i = floor(p), f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(
-    mix(hash2(i), hash2(i + vec2(1.0, 0.0)), f.x),
-    mix(hash2(i + vec2(0.0, 1.0)), hash2(i + vec2(1.0, 1.0)), f.x),
-    f.y
-  );
-}
 #include "fog_ambient.glsl"
 
 // Did the ship's cross-section `behind` units behind its centre sweep over p during this step? Each

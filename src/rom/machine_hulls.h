@@ -1,5 +1,4 @@
 #pragma once
-// Port of src/render/machineHulls.ts.
 #include <cmath>
 #include <memory>
 #include <optional>
@@ -31,11 +30,11 @@ struct HullPart : VoxelGrid {
   // Render-side cache (render/voxel_machines: the part's greedy mesh), tied to the part's lifetime.
   mutable std::shared_ptr<const void> meshCache;
   // Simulation-side cache (engine/hull_contact: the part's outer corners), tied to the part's
-  // lifetime like the TS WeakMap. Never keyed by address: a reloaded ROM can reuse it.
+  // lifetime. Never keyed by address: a reloaded ROM can reuse it.
   mutable std::shared_ptr<const void> cornersCache;
 };
 
-// Task 12 (C++ only, render side): the same model on a grid twice as fine per axis (half the unit).
+// The same model on a grid twice as fine per axis (half the unit).
 // The sculpted machines are re-sculpted at half-pixel steps; the traffic hull is evaluated from its
 // continuous shape. Rudders, hinges and jets are the exact doubles of machineHull()'s, so they keep
 // their world positions. Each part is then fitted to the convex hull of its machineHull() part:
@@ -48,7 +47,7 @@ Hull machineHullFine(const FZeroRomData& rom, int paletteIndex, bool explosive =
 // Split once, keeping the complete neutral model intact for .vox export.
 // Cached on the hull; the reference lives as long as `hull`.
 const std::vector<HullPart>& hullParts(const Hull& hull);
-// Task 12: the same split, consuming `hull` (its voxels move into the parts; nothing is copied).
+// The same split, consuming `hull` (its voxels move into the parts; nothing is copied).
 std::vector<HullPart> hullParts(Hull&& hull);
 
 }  // namespace fnero

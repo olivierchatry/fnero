@@ -6,7 +6,7 @@
 #define GGX_SAMPLES 256u
 layout(location = 0) in vec2 vUv;
 layout(location = 0) out vec4 outColor;
-FRAG_UBO(1) PmremBlock { vec4 params; };  // face, roughness, lodBias / sourceLod, sigma / sourceSize
+FRAG_UBO(1) PmremBlock { vec4 params; };  // face, roughness, lodBias
 FRAG_TEX(0) samplerCube envMap;
 
 float radicalInverse_VdC(uint bits) {

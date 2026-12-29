@@ -15,7 +15,7 @@ struct Corner {
   double x, y, z;
 };
 
-// Keyed by the racer or pose object, like the TS WeakMap. A stale entry for a
+// Keyed by the racer or pose object. A stale entry for a
 // reused address is harmless: it is only returned when every input matches,
 // including the hull's live parts (Projection::parts), never just its address.
 std::unordered_map<const void*, std::shared_ptr<const Projection>> projections;
@@ -168,7 +168,7 @@ std::optional<HullPoint> hullContact(const FZeroRomData& rom, const RacerState& 
   };
   const auto first = projectHull(rom, a, poseOf(a));
   const auto second = projectHull(rom, b, poseOf(b));
-  // C++ only: a degenerate (empty) outline has no edges to separate along.
+  // A degenerate (empty) outline has no edges to separate along.
   if (first->points.empty() || second->points.empty()) return std::nullopt;
   const double dz = (pb.z - pa.z) * JUMP_SCALE;
   if (dz + second->low >= first->high || dz + second->high <= first->low) return std::nullopt;

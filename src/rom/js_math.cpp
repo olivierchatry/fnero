@@ -1,5 +1,5 @@
-// Math.sin, Math.cos and Math.atan2 exactly as V8 14.6 (the V8 in the Node that runs the TS
-// reference) computes them: V8's src/base/ieee754.cc, which is fdlibm from FreeBSD msun.
+// Math.sin, Math.cos and Math.atan2 exactly as V8 14.6 (the JavaScript engine that
+// recorded the golden values) computes them: V8's src/base/ieee754.cc, which is fdlibm from FreeBSD msun.
 // Copied verbatim from v8/v8@14.6.202.34 src/base/ieee754.cc; only the V8 helpers
 // (base::bit_cast, V8_INLINE, NegateWithWraparound, SubWithWraparound) were replaced by local
 // equivalents, and the functions moved into namespace fnero::fdlibm. Platform libm sin/cos
@@ -8,7 +8,7 @@
 //
 // Contraction: unlike the rest of fnero_sim (-ffp-contract=off, because V8's JIT never fuses
 // a*b+c), this file is compiled with contraction ON, because V8 itself is C++ compiled by clang
-// with its default -ffp-contract=on, so the Node that produced the TS goldens (macOS arm64)
+// with its default -ffp-contract=on, so the Node that produced the golden values (macOS arm64)
 // runs fdlibm with fused multiply-adds inside expressions. Measured against that Node over
 // 200,000 inputs: contract(on) matches every sin, cos and atan2 bit for bit; contract(off)
 // differs in the last ulp on ~0.9% of them. The result therefore depends on Clang and on the

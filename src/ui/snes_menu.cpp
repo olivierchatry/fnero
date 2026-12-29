@@ -6,7 +6,6 @@
 #include <cmath>
 #include <string>
 #include <map>
-#include <memory>
 
 #include "rom/machine_sprites.h"
 #include "ui/snes_hud.h"
@@ -15,6 +14,8 @@ namespace fnero::ui {
 
 namespace {
 
+constexpr size_t kMenuSheet = 0x76800;     // 3bpp, 256 tiles
+constexpr size_t kMenuPalettes = 0x76100;  // 8 BG palettes of 16 colours
 // Title screen OBJ sheet (4bpp, 16 tiles = 0x200 bytes per row) and its palettes.
 constexpr size_t kTitleSheet = 0x66c00;
 constexpr size_t kTitleFont = 0x67800;       // 8x16 letters: top tile, bottom tile 0x200 later
@@ -106,6 +107,32 @@ int smallTile(char ch) {
   return ch >= 'A' && ch <= 'Z' ? t[size_t(ch - 'A')] : -1;
 }
 
+SnesPalette menuPalette(std::span<const uint8_t> rom, int index) { return romPalette(rom, kMenuPalettes + size_t(index) * 32); }
+
+void menuTile(SnesCanvas& c, std::span<const uint8_t> rom, int x, int y, int tile, const SnesPalette& p, bool hflip = false,
+              bool vflip = false) {
+  c.romTile(x, y, rom, kMenuSheet + size_t(tile) * 24, TileFormat::bpp3, p, hflip, vflip);
+}
+
+// The 8x16 menu font (A-Z), 8 px per character; other characters leave a gap.
+void bigText(SnesCanvas& c, std::span<const uint8_t> rom, int x, int y, std::string_view s, const SnesPalette& p) {
+  for (char ch : s) {
+    if (const int t = bigTile(ch); t >= 0) {
+      menuTile(c, rom, x, y, t, p);
+      menuTile(c, rom, x, y + 8, t + 0x10, p);
+    }
+    x += 8;
+  }
+}
+
+// The 8x8 menu font (A-Z).
+void smallText(SnesCanvas& c, std::span<const uint8_t> rom, int x, int y, std::string_view s, const SnesPalette& p) {
+  for (char ch : s) {
+    if (const int t = smallTile(ch); t >= 0) menuTile(c, rom, x, y, t, p);
+    x += 8;
+  }
+}
+
 // Title menu words: column / row pair of each letter in the title OBJ font.
 void titleWord(SnesCanvas& c, std::span<const uint8_t> rom, int x, int y, std::string_view s, const SnesPalette& p) {
   static const std::map<char, std::pair<int, int>> glyph{
@@ -121,16 +148,31 @@ void titleWord(SnesCanvas& c, std::span<const uint8_t> rom, int x, int y, std::s
   }
 }
 
+// What a decoded picture was read from.
+struct RomKey {
+  const FZeroRomData* rom = nullptr;
+  int checksum = 0;  // the next ROM may land at the address of the last
+  bool changed(const FZeroRomData& now) {
+    if (rom == &now && checksum == now.checksum) return false;
+    rom = &now, checksum = now.checksum;
+    return true;
+  }
+};
+
 // The Satellaview title is one full-screen picture. Its plaque (the logo on black) and copyright line are
 // taken from it; the live track shows through the rest.
-void satellaviewTitle(SnesCanvas& c, std::span<const uint8_t> rom, int ox, int oy) {
-  SnesCanvas pic;
-  pic.resize(256, 256);
-  for (int i = 0; i < 1024; i++) {
-    const size_t a = kBsTitleMap + size_t(i) * 2;
-    const int e = rom[a] | rom[a + 1] << 8;
-    pic.romTile(i % 32 * 8, i / 32 * 8, rom, kBsTitleTiles + size_t(e & 0x3ff) * 32, TileFormat::bpp4,
-                romPalette(rom, kBsTitlePalettes + size_t(e >> 10 & 7) * 32), e & 0x4000, e & 0x8000);
+void satellaviewTitle(SnesCanvas& c, const FZeroRomData& data, int ox, int oy) {
+  static SnesCanvas pic;
+  static RomKey decoded;
+  if (decoded.changed(data)) {
+    const std::span<const uint8_t> rom = data.rawRom;
+    pic.resize(256, 256);  // and clears it
+    for (int i = 0; i < 1024; i++) {
+      const size_t a = kBsTitleMap + size_t(i) * 2;
+      const int e = rom[a] | rom[a + 1] << 8;
+      pic.romTile(i % 32 * 8, i / 32 * 8, rom, kBsTitleTiles + size_t(e & 0x3ff) * 32, TileFormat::bpp4,
+                  romPalette(rom, kBsTitlePalettes + size_t(e >> 10 & 7) * 32), e & 0x4000, e & 0x8000);
+    }
   }
   oy -= 1;  // the background starts one line down
   for (const auto& [y0, y1, x0, x1] : {std::array{10, 19, 28, 227}, {19, 88, 21, 236}, {88, 97, 27, 229}})
@@ -152,7 +194,7 @@ void runs(SnesCanvas& c, std::span<const uint8_t> rom, int ox, int oy, const std
     for (int i = 0; i < r.n; i++) {
       const int x = ox + (r.col + i) * 8, y = oy + r.row * 8;
       c.fill(x, y, 8, 8, 0xff000000u);  // a later run replaces the tile under it, as in the console's map
-      snes::menuTile(c, rom, x, y, r.tile + i * r.inc, pal[size_t(r.pal)], r.turned, r.turned);
+      menuTile(c, rom, x, y, r.tile + i * r.inc, pal[size_t(r.pal)], r.turned, r.turned);
     }
 }
 
@@ -162,7 +204,7 @@ void window(SnesCanvas& c, std::span<const uint8_t> rom, int ox, int oy, int col
             std::string_view title, const SnesPalette& titlePal, const SnesPalette& frame, int gap0 = 99, int gap1 = -1, bool versus = false) {
   const int inner = col1 - col0 - 1, len = int(title.size()), tx = col0 + 1 + (inner - len) / 2;
   auto at = [&](int col, int row, int t, bool h = false, bool v = false) {
-    snes::menuTile(c, rom, ox + col * 8, oy + row * 8, t, frame, h, v);
+    menuTile(c, rom, ox + col * 8, oy + row * 8, t, frame, h, v);
   };
   const int top = row0 + 1;
   at(col0, top, 0x3e, false, true);
@@ -177,27 +219,19 @@ void window(SnesCanvas& c, std::span<const uint8_t> rom, int ox, int oy, int col
     if (!versus || row < 13 || row > 16) at(col0, row, 0x3c);
     at(col1, row, 0x3c, true);
   }
-  snes::bigText(c, rom, ox + tx * 8, oy + row0 * 8, title, titlePal);
+  bigText(c, rom, ox + tx * 8, oy + row0 * 8, title, titlePal);
 }
 
 uint32_t rgba(const RGB& p) { return uint32_t(p.r) | uint32_t(p.g) << 8 | uint32_t(p.b) << 16 | 0xff000000u; }
 
-// Decoded machine sprites, kept per ROM.
-struct SpriteCache {
-  const FZeroRomData* rom = nullptr;
-  int checksum = 0;  // the next ROM may land at the address of the last
-  std::array<std::vector<SpriteFrame>, 4> views;
-};
-
 // The selected machine turning on the spot. The cartridge keeps it still; the ROM has 24 views per turn
 // (13 drawn, the far side mirrored), so the turn steps through all of them, 24 a second.
 void drawMachineSprite(SnesCanvas& c, const FZeroRomData& rom, int machine, int x, int y, double nowSec) {
-  static SpriteCache cache;
-  if (cache.rom != &rom || cache.checksum != rom.checksum) {
-    cache.rom = &rom, cache.checksum = rom.checksum;
-    for (int m = 0; m < 4; m++) cache.views[size_t(m)] = decodeMachineSprites(rom.rawRom, m);
-  }
-  const auto& views = cache.views[size_t(machine)];
+  static std::array<std::vector<SpriteFrame>, 4> cache;
+  static RomKey decoded;
+  if (decoded.changed(rom))
+    for (int m = 0; m < 4; m++) cache[size_t(m)] = decodeMachineSprites(rom.rawRom, m);
+  const auto& views = cache[size_t(machine)];
   if (views.size() < 13) return;
   const int step = (int(std::floor(nowSec * 24)) + SIDE) % 24;
   const int view = step <= 12 ? step : 24 - step;
@@ -212,32 +246,6 @@ void drawMachineSprite(SnesCanvas& c, const FZeroRomData& rom, int machine, int 
 }
 
 }  // namespace
-
-namespace snes {
-SnesPalette menuPalette(std::span<const uint8_t> rom, int index) { return romPalette(rom, kMenuPalettes + size_t(index) * 32); }
-
-void menuTile(SnesCanvas& c, std::span<const uint8_t> rom, int x, int y, int tile, const SnesPalette& p, bool hflip,
-              bool vflip) {
-  c.romTile(x, y, rom, kMenuSheet + size_t(tile) * 24, TileFormat::bpp3, p, hflip, vflip);
-}
-
-void bigText(SnesCanvas& c, std::span<const uint8_t> rom, int x, int y, std::string_view s, const SnesPalette& p) {
-  for (char ch : s) {
-    if (const int t = bigTile(ch); t >= 0) {
-      menuTile(c, rom, x, y, t, p);
-      menuTile(c, rom, x, y + 8, t + 0x10, p);
-    }
-    x += 8;
-  }
-}
-
-void smallText(SnesCanvas& c, std::span<const uint8_t> rom, int x, int y, std::string_view s, const SnesPalette& p) {
-  for (char ch : s) {
-    if (const int t = smallTile(ch); t >= 0) menuTile(c, rom, x, y, t, p);
-    x += 8;
-  }
-}
-}  // namespace snes
 
 void SnesMenu::update(const SnesMenuInput& in, const SnesMenuState& s, std::vector<UiAction>& out) {
   const bool gp = s.mode == GameMode::grand_prix;
@@ -315,7 +323,7 @@ void SnesMenu::update(const SnesMenuInput& in, const SnesMenuState& s, std::vect
 void SnesMenu::draw(SnesCanvas& c, int ox, int oy, const FZeroRomData& data, const SnesMenuState& s, double t) const {
   const std::span<const uint8_t> rom = data.rawRom;
   std::array<SnesPalette, 8> pal;
-  for (int i = 0; i < 8; i++) pal[size_t(i)] = snes::menuPalette(rom, i);
+  for (int i = 0; i < 8; i++) pal[size_t(i)] = menuPalette(rom, i);
 
   if (screen_ == Screen::title) {
     const SnesPalette logo = romPalette(rom, kTitlePalettes), words = romPalette(rom, kTitlePalettes + 32);
@@ -325,7 +333,7 @@ void SnesMenu::draw(SnesCanvas& c, int ox, int oy, const FZeroRomData& data, con
     c.romTile(ox + 68, cy, rom, kTitleFont + 5 * 32, TileFormat::bpp4, logo);  // the lightning cursor
     c.romTile(ox + 68, cy + 8, rom, kTitleFont + 5 * 32 + 0x200, TileFormat::bpp4, logo);
     if (data.satellaview) {
-      satellaviewTitle(c, rom, ox, oy);
+      satellaviewTitle(c, data, ox, oy);
     } else {
       for (int ty = 0; ty < 6; ty++)
         for (int tx = 0; tx < 16; tx++)
@@ -353,15 +361,15 @@ void SnesMenu::draw(SnesCanvas& c, int ox, int oy, const FZeroRomData& data, con
         const int cap = int(k.size()) * 8;
         c.fill(x - 1, y - 2, cap + 3, 12, snesColor(0x6318));  // the cap: light rim, dark face
         c.fill(x, y - 1, cap + 1, 10, snesColor(0x0c63));
-        snes::smallText(c, rom, x + 1, y, k, pal[1]);
+        smallText(c, rom, x + 1, y, k, pal[1]);
         x += cap + 5;
         for (const char ch : label) {  // half-width spaces keep the line inside the screen
           if (ch == ' ') {
             x += 4;
             continue;
           }
-          snes::smallText(c, rom, x + 1, y + 1, std::string(1, ch), shadow);
-          snes::smallText(c, rom, x, y, std::string(1, ch), pal[2]);
+          smallText(c, rom, x + 1, y + 1, {&ch, 1}, shadow);
+          smallText(c, rom, x, y, {&ch, 1}, pal[2]);
           x += 8;
         }
         x += 14;
@@ -394,13 +402,13 @@ void SnesMenu::draw(SnesCanvas& c, int ox, int oy, const FZeroRomData& data, con
       c.romTile(ox + 32 + int(i % 5) * 8, y + int(i / 5) * 8, rom, kCarIcon + size_t(m) * 0x8000 + size_t(kIconTiles[i]) * 32,
                 TileFormat::bpp4, pal[size_t(4 + m)]);
   }
-  snes::menuTile(c, rom, ox + 16, oy + 56 + selSlot * 40, 0x3a, pal[0]);
-  snes::menuTile(c, rom, ox + 16, oy + 64 + selSlot * 40, 0x3b, pal[0]);
+  menuTile(c, rom, ox + 16, oy + 56 + selSlot * 40, 0x3a, pal[0]);
+  menuTile(c, rom, ox + 16, oy + 64 + selSlot * 40, 0x3b, pal[0]);
 
   const bool gp = s.mode == GameMode::grand_prix;
   if (screen_ == Screen::car) {
-    snes::bigText(c, rom, ox + 112, oy + 88, gp ? "GRAND PRIX MODE" : "PRACTICE MODE", pal[1]);
-    snes::bigText(c, rom, ox + 112, oy + 128, "SELECT YOUR CAR", pal[2]);
+    bigText(c, rom, ox + 112, oy + 88, gp ? "GRAND PRIX MODE" : "PRACTICE MODE", pal[1]);
+    bigText(c, rom, ox + 112, oy + 128, "SELECT YOUR CAR", pal[2]);
     return;
   }
   if (screen_ == Screen::spec) {
@@ -410,15 +418,15 @@ void SnesMenu::draw(SnesCanvas& c, int ox, int oy, const FZeroRomData& data, con
     runs(c, rom, ox, oy, (data.satellaview ? kBsSpecValues : kSpecValues)[size_t(m)], pal);
     runs(c, rom, ox, oy, (data.satellaview ? kBsSpecCurves : kSpecCurves)[size_t(m)], pal);
     // YES / NO with the cursor after the choice
-    for (int i = 0; i < 3; i++) snes::menuTile(c, rom, ox + (18 + i) * 8, oy + 23 * 8, 0x2a + i, pal[yes_ ? 2 : 3]);
-    for (int i = 0; i < 2; i++) snes::menuTile(c, rom, ox + (23 + i) * 8, oy + 23 * 8, 0x2d + i, pal[yes_ ? 3 : 2]);
-    if (int(t * 4) % 2 == 0) snes::menuTile(c, rom, ox + (yes_ ? 21 : 25) * 8, oy + 23 * 8, 0x2f, pal[2]);
+    for (int i = 0; i < 3; i++) menuTile(c, rom, ox + (18 + i) * 8, oy + 23 * 8, 0x2a + i, pal[yes_ ? 2 : 3]);
+    for (int i = 0; i < 2; i++) menuTile(c, rom, ox + (23 + i) * 8, oy + 23 * 8, 0x2d + i, pal[yes_ ? 3 : 2]);
+    if (int(t * 4) % 2 == 0) menuTile(c, rom, ox + (yes_ ? 21 : 25) * 8, oy + 23 * 8, 0x2f, pal[2]);
     return;
   }
   if (screen_ == Screen::rival) {
     window(c, rom, ox, oy, 13, 4, 29, 23, "SELECT", pal[1], pal[0], 99, -1, true);
-    snes::bigText(c, rom, ox + 13 * 8, oy + 14 * 8, "VS", pal[2]);
-    snes::smallText(c, rom, ox + 17 * 8, oy + 8 * 8, "RIVAL CAR", pal[1]);
+    bigText(c, rom, ox + 13 * 8, oy + 14 * 8, "VS", pal[2]);
+    smallText(c, rom, ox + 17 * 8, oy + 8 * 8, "RIVAL CAR", pal[1]);
     for (int m = 0; m < 4; m++) {
       SnesPalette p = pal[size_t(4 + m)];
       if (m == s.rival)
@@ -427,40 +435,40 @@ void SnesMenu::draw(SnesCanvas& c, int ox, int oy, const FZeroRomData& data, con
         c.romTile(ox + (17 + m % 2 * 6 + i % 3) * 8, oy + (11 + m / 2 * 4 + i / 3) * 8, rom,
                   kBsRivalIcon + size_t(m) * 0x8000 + size_t(i) * 32, TileFormat::bpp4, p);
     }
-    snes::smallText(c, rom, ox + 17 * 8, oy + 19 * 8, "NO RIVAL", pal[s.rival == kNoRival ? 2 : 3]);
-    snes::smallText(c, rom, ox + 17 * 8, oy + 21 * 8, "GHOST", pal[s.rival == GHOST_RIVAL ? 2 : 3]);
+    smallText(c, rom, ox + 17 * 8, oy + 19 * 8, "NO RIVAL", pal[s.rival == kNoRival ? 2 : 3]);
+    smallText(c, rom, ox + 17 * 8, oy + 21 * 8, "GHOST", pal[s.rival == GHOST_RIVAL ? 2 : 3]);
     const int y = s.rival < 4 ? 93 + s.rival / 2 * 32 : s.rival == kNoRival ? 153 : 169;
-    if (int(t * 4) % 2 == 0) snes::menuTile(c, rom, ox + (s.rival < 4 ? 120 + s.rival % 2 * 48 : 120), oy + y, 0x2f, pal[1], true);
+    if (int(t * 4) % 2 == 0) menuTile(c, rom, ox + (s.rival < 4 ? 120 + s.rival % 2 * 48 : 120), oy + y, 0x2f, pal[1], true);
     return;
   }
   window(c, rom, ox, oy, 13, 4, 29, 23, "SELECT", pal[1], pal[0]);
   const auto cursorAt = [&](int row) {
-    if (int(t * 4) % 2 == 0) snes::menuTile(c, rom, ox + (data.satellaview ? 14 : 15) * 8, oy + row * 8, 0x2f, pal[1], true);
+    if (int(t * 4) % 2 == 0) menuTile(c, rom, ox + (data.satellaview ? 14 : 15) * 8, oy + row * 8, 0x2f, pal[1], true);
   };
   if (gp) {
-    snes::smallText(c, rom, ox + 15 * 8, oy + 8 * 8, "LEAGUE", pal[1]);
+    smallText(c, rom, ox + 15 * 8, oy + 8 * 8, "LEAGUE", pal[1]);
     const int leagues = data.satellaview ? 1 : 3;
     for (int i = 0; i < leagues; i++)
-      snes::smallText(c, rom, ox + 16 * 8, oy + (11 + i * 2) * 8, kLeagues[size_t(data.satellaview ? 3 : i)], pal[i == s.league ? 2 : 3]);
-    snes::smallText(c, rom, ox + 15 * 8, oy + 18 * 8, "CLASS", pal[1]);
-    snes::smallText(c, rom, ox + 16 * 8, oy + 21 * 8, kClasses[size_t(s.difficulty)], pal[cursor_ == leagues ? 2 : 3]);
+      smallText(c, rom, ox + 16 * 8, oy + (11 + i * 2) * 8, kLeagues[size_t(data.satellaview ? 3 : i)], pal[i == s.league ? 2 : 3]);
+    smallText(c, rom, ox + 15 * 8, oy + 18 * 8, "CLASS", pal[1]);
+    smallText(c, rom, ox + 16 * 8, oy + 21 * 8, kClasses[size_t(s.difficulty)], pal[cursor_ == leagues ? 2 : 3]);
     if (cursor_ == leagues) {  // left / right arrows around the class
-      snes::menuTile(c, rom, ox + 15 * 8, oy + 21 * 8, 0x2f, pal[1]);
-      snes::menuTile(c, rom, ox + (16 + int(std::string_view(kClasses[size_t(s.difficulty)]).size())) * 8, oy + 21 * 8,
+      menuTile(c, rom, ox + 15 * 8, oy + 21 * 8, 0x2f, pal[1]);
+      menuTile(c, rom, ox + (16 + int(std::string_view(kClasses[size_t(s.difficulty)]).size())) * 8, oy + 21 * 8,
                      0x2f, pal[1], true);
     } else {
       cursorAt(11 + cursor_ * 2);
     }
   } else {
-    snes::menuTile(c, rom, ox + 14 * 8, oy + 8 * 8, 0x2f, pal[1]);
-    snes::smallText(c, rom, ox + 15 * 8, oy + 8 * 8, kLeagues[size_t(s.league)], pal[1]);
-    snes::menuTile(c, rom, ox + (15 + int(std::string_view(kLeagues[size_t(s.league)]).size())) * 8, oy + 8 * 8, 0x2f,
+    menuTile(c, rom, ox + 14 * 8, oy + 8 * 8, 0x2f, pal[1]);
+    smallText(c, rom, ox + 15 * 8, oy + 8 * 8, kLeagues[size_t(s.league)], pal[1]);
+    menuTile(c, rom, ox + (15 + int(std::string_view(kLeagues[size_t(s.league)]).size())) * 8, oy + 8 * 8, 0x2f,
                    pal[1], true);
     for (int i = 0; i < 5; i++) {
       const TrackMetadata& tr = data.trackList[size_t(s.league * 5 + i)];
       std::string name = tr.name;
       for (char& ch : name) ch = char(std::toupper(static_cast<unsigned char>(ch)));
-      snes::smallText(c, rom, ox + 16 * 8, oy + (11 + i * 2) * 8, name, pal[s.league * 5 + i == s.track ? 2 : 3]);
+      smallText(c, rom, ox + 16 * 8, oy + (11 + i * 2) * 8, name, pal[s.league * 5 + i == s.track ? 2 : 3]);
     }
     cursorAt(11 + (s.track % 5) * 2);
   }

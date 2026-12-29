@@ -4,7 +4,6 @@
 #include <array>
 #include <cmath>
 
-#include "ui/snes_menu.h"
 
 namespace fnero::ui {
 
@@ -21,6 +20,7 @@ constexpr size_t kCursor = 0x78904;        // the ▶ cursor, 3bpp + mask
 constexpr size_t kSpareIcon = 0x46aa0;     // 16x16 per machine bank
 constexpr size_t kBestLabel = 0x64270, kGhostLabel = 0x6b400;  // Satellaview practice, 2bpp
 constexpr int kSafeCutoffs[] = {3, 5, 7, 10, 15};
+constexpr int TENS[] = {1, 10, 100, 1000, 10000};
 
 // The READY and GO!! signs: 3bpp tiles whose fourth plane is the outline mask, row by row.
 // 0 = empty, raw4 marks the two plain 4bpp tiles at the top of the exclamation marks.
@@ -129,7 +129,7 @@ std::array<SnesPalette, 8> objPalettes(std::span<const uint8_t> rom) {
 
 void drawScore(SnesCanvas& c, std::span<const uint8_t> rom, int score, const SnesPalette& p) {
   score = std::clamp(score, 0, 99999);
-  for (int i = 0; i < 5; i++) hudTile(c, rom, (2 + i) * 8, 24, (score / int(std::pow(10, 4 - i))) % 10, p);
+  for (int i = 0; i < 5; i++) hudTile(c, rom, (2 + i) * 8, 24, score / TENS[4 - i] % 10, p);
 }
 
 // Score, RANK, SAFE
@@ -274,7 +274,7 @@ void drawSnesHud(SnesCanvas& c, const FZeroRomData& data, const SnesHudView& v, 
   // SPEED 000 km/h and its underline
   for (int i = 0; i < 4; i++) hudTile(c, rom, rx + (20 + i) * 8, 32, 0x23 + i, hp[2]);
   const int kmh = std::clamp(v.speedKmh, 0, 999);
-  for (int i = 0; i < 3; i++) hudTile(c, rom, rx + (24 + i) * 8, 32, (kmh / int(std::pow(10, 2 - i))) % 10, hp[3]);
+  for (int i = 0; i < 3; i++) hudTile(c, rom, rx + (24 + i) * 8, 32, kmh / TENS[2 - i] % 10, hp[3]);
   for (int i = 0; i < 3; i++) hudTile(c, rom, rx + (27 + i) * 8, 32, 0x0a + i, hp[0]);
   hudTile(c, rom, rx + 20 * 8, 40, 0x0d, hp[2]);
   for (int i = 0; i < 8; i++) hudTile(c, rom, rx + (21 + i) * 8, 40, 0x0e, hp[2]);

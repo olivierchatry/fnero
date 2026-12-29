@@ -88,7 +88,7 @@ void applyCarImpact(RaceSession& session, RacerState& rival, std::vector<RaceEve
   }
 
   RaceEvent e{rival.aiIsExplosiveBumper ? RaceEventType::mine_explode : RaceEventType::car_bump,
-              (player.x + rival.x) * 0.5, (player.y + rival.y) * 0.5, player.z, player.id, {}, {}, {}};
+              (player.x + rival.x) * 0.5, (player.y + rival.y) * 0.5, player.z, player.id};
   e.side = side;
   events.push_back(e);
 
@@ -213,55 +213,14 @@ RaceSession createRaceSession(const FZeroRomData& rom, int32_t trackIndex, int32
     racer.name = name;
     racer.x = track.startX - backDist;
     racer.y = track.startY + lane;
-    racer.z = 0;
-    racer.vz = 0;
-    racer.vx = 0;
-    racer.vy = 0;
-    racer.heading = track.startAngle;
-    racer.moveAngle = track.startAngle;
-    racer.speed = 0;
-    racer.speedFrac = 0;
-    racer.overheatedStart = false;
-    racer.steerAccum = 0;
-    racer.steerDirection = 0;
-    racer.strafeDirection = 0;
+    racer.heading = racer.moveAngle = racer.visualHeading = track.startAngle;
     racer.steerRamp = 0x0100;
-    racer.spinVel = 0;
-    racer.isSpinning = false;
-    racer.visualRoll = 0;
-    racer.visualPitch = 0;
-    racer.visualHeading = track.startAngle;
-    racer.airborne = false;
-    racer.lowHop = false;
-    racer.airFrames = 0;
-    racer.airPitchMode = 0;
-    racer.boostCharges = 0;
-    racer.boostTimer = 0;
-    racer.dashBoostActive = false;
-    racer.dashBoostFrames = 0;
     racer.energy = MAX_ENERGY;
-    racer.pitApproach = 0;
-    racer.pitDelay = 0;
-    racer.invulnFrames = 0;
-    racer.wallStunFrames = 0;
-    racer.wallContact = 0;
-    racer.throttleHeld = false;
-    racer.recoverGrip = false;
     racer.course = PlayerCourse{0x7e, -1, track.startY + lane, true, false, track.startAngle >> 8, 0,
                                 track.startAngle >> 8};
-    racer.exploded = false;
-    racer.explodeTimer = 0;
-    racer.fellOut = false;
-    racer.surface = SurfaceType::road;
     racer.tileId = 0x9a;
     racer.checkpointIndex = static_cast<int32_t>(track.checkpoints.size()) - 2;
-    racer.lastPassedHalfway = false;
-    racer.lap = 1;
-    racer.finished = false;
-    racer.rankedOut = false;
-    racer.reverseWarning = false;
     racer.trackTangentAngle = track.startAngle;
-    racer.progressScore = -backDist / 100.0;
     if (front) {
       int32_t closer = 0;
       for (const int32_t d : GRID_BACK[gridRow(rom, playerMachineIndex)]) closer += d < backDist;
@@ -269,17 +228,6 @@ RaceSession createRaceSession(const FZeroRomData& rom, int32_t trackIndex, int32
     } else {
       racer.rank = slot + 1;
     }
-    racer.raceTime = 0;
-    racer.lapStartTime = 0;
-    racer.lapTimes.clear();
-    racer.lapRanks.clear();
-    racer.bestLapTime.reset();
-    racer.aiIsExplosiveBumper = false;
-    racer.aiLapped = false;
-    racer.aiStationary = false;
-    racer.aiPending = false;
-    racer.spawnSerial = 0;
-
     racers.push_back(std::move(racer));
   }
 
@@ -317,7 +265,7 @@ std::vector<RaceEvent> stepRaceSession(RaceSession& session, const PlayerInput& 
         std::ceil((session.countdownFrames + session.tickRateHz * cd.late) / (session.tickRateHz * cd.interval)));
     if (newPhase < session.countdownPhase && newPhase > 0) {
       session.countdownPhase = newPhase;
-      events.push_back(RaceEvent{RaceEventType::countdown_tick, player.x, player.y, 0, player.id, {}, {}, {}});
+      events.push_back(RaceEvent{RaceEventType::countdown_tick, player.x, player.y, 0, player.id});
     }
     if (session.countdownFrames <= 0) {
       session.countdownPhase = 0;
@@ -327,9 +275,8 @@ std::vector<RaceEvent> stepRaceSession(RaceSession& session, const PlayerInput& 
       }
       player.overheatedStart = session.gridRevs == 0x7ff && playerInput.gas;
       player.speed = player.overheatedStart ? 0x700 : session.gridRevs >= 0x200 ? 0x200 : 0;
-      events.push_back(RaceEvent{RaceEventType::countdown_go, player.x, player.y, 0, player.id, {}, {}, {}});
+      events.push_back(RaceEvent{RaceEventType::countdown_go, player.x, player.y, 0, player.id});
     }
-    session.events = events;
     return events;
   }
 
@@ -358,11 +305,9 @@ std::vector<RaceEvent> stepRaceSession(RaceSession& session, const PlayerInput& 
     if (player.rank > cutoff) {
       player.rankedOut = true;
       player.finished = true;
-      events.push_back(RaceEvent{RaceEventType::rank_out, player.x, player.y, player.z, player.id, {}, {}, {}});
     }
   }
 
-  session.events = events;
   return events;
 }
 

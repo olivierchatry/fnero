@@ -23,8 +23,7 @@ if(EMSCRIPTEN)
   set(FNERO_PIN_SDL3 preview-3.5.2)
 endif()
 # Reuse sources already fetched into .deps so extra build trees configure offline. A checkout
-# that is not at its pin stops the configure instead of building against an old API (codex final
-# review, finding 16).
+# that is not at its pin stops the configure instead of building against an old API.
 find_package(Git QUIET)
 foreach(dep SDL3 glslang spirv_cross imgui glm doctest)
   if(EMSCRIPTEN AND dep STREQUAL "SDL3")  # its own pin, fetched into the build tree
@@ -108,7 +107,6 @@ endif()
 add_library(imgui STATIC
   ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
   ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-  ${imgui_SOURCE_DIR}/imgui_demo.cpp
   ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
   ${FNERO_IMGUI_SDLGPU3})
 target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
@@ -132,16 +130,11 @@ function(fnero_lib name)
     file(GLOB found CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/${dir}/*.cpp)
     list(APPEND srcs ${found})
   endforeach()
-  if(srcs)
-    add_library(${name} STATIC ${srcs})
-    target_include_directories(${name} PUBLIC src)
-    # Partial aggregate initialisation of SDL create-info structs is the intended idiom.
-    if(NOT MSVC)
-      target_compile_options(${name} PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
-    endif()
-  else()
-    add_library(${name} INTERFACE)
-    target_include_directories(${name} INTERFACE src)
+  add_library(${name} STATIC ${srcs})
+  target_include_directories(${name} PUBLIC src)
+  # Partial aggregate initialisation of SDL create-info structs is the intended idiom.
+  if(NOT MSVC)
+    target_compile_options(${name} PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
   endif()
 endfunction()
 
@@ -150,16 +143,13 @@ fnero_lib(fnero_audio audio)
 fnero_lib(fnero_render gfx render)
 fnero_lib(fnero_ui ui game)
 
-get_target_property(_t fnero_sim TYPE)
-if(_t STREQUAL "INTERFACE_LIBRARY")
-  set(_vis INTERFACE)
-else()
-  set(_vis PUBLIC)
-endif()
-target_link_libraries(fnero_sim ${_vis} glm::glm)
-# JS never fuses a*b+c; clang does by default. Needed for bit-exact parity with the TS game.
+target_link_libraries(fnero_sim PUBLIC glm::glm)
+target_link_libraries(fnero_audio PUBLIC fnero_sim spc SDL3::SDL3)
+target_link_libraries(fnero_render PUBLIC fnero_sim fnero_shaders imgui SDL3::SDL3 glm::glm)
+target_link_libraries(fnero_ui PUBLIC fnero_render fnero_audio imgui)
+# JS never fuses a*b+c; clang does by default. Needed to match the golden runs bit for bit.
 if(NOT MSVC)
-  target_compile_options(fnero_sim ${_vis} -ffp-contract=off)
+  target_compile_options(fnero_sim PUBLIC -ffp-contract=off)
 endif()
 # js_math.cpp has to fuse a*b+c, like the arm64 V8 behind the golden values (see its header). arm64 always
 # can; x86-64 needs FMA turned on (any CPU since 2013). Check EMSCRIPTEN first in case a 64-bit toolchain
@@ -181,28 +171,12 @@ if(EMSCRIPTEN)
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
   set_source_files_properties(src/rom/js_math.cpp PROPERTIES COMPILE_OPTIONS -mfma)
 endif()
-foreach(lib fnero_audio fnero_render fnero_ui)
-  get_target_property(_t ${lib} TYPE)
-  if(_t STREQUAL "INTERFACE_LIBRARY")
-    set(_vis INTERFACE)
-  else()
-    set(_vis PUBLIC)
-  endif()
-  if(lib STREQUAL "fnero_audio")
-    target_link_libraries(${lib} ${_vis} fnero_sim spc SDL3::SDL3)
-  elseif(lib STREQUAL "fnero_render")
-    target_link_libraries(${lib} ${_vis} fnero_sim fnero_shaders imgui SDL3::SDL3 glm::glm)
-  else()
-    target_link_libraries(${lib} ${_vis} fnero_render fnero_audio imgui)
-  endif()
-endforeach()
-
-# --- UI fonts (SIL OFL 1.1), embedded into fnero_ui (Task 8) ----------------------------------------
+# --- UI fonts (SIL OFL 1.1), embedded into fnero_ui ----------------------------------------
 # Orbitron (display) and JetBrains Mono (mono). Bundled in assets/fonts (static
 # weights, because ImGui's stb_truetype only renders the default instance of a variable font; sources
 # and licences in assets/fonts/README.md). Each TTF becomes a generated header.
 set(_font_headers)
-foreach(_name orbitron_medium orbitron_bold orbitron_black jbmono_regular jbmono_bold jbmono_extrabold)
+foreach(_name orbitron_medium orbitron_bold orbitron_black jbmono_regular)
   set(_ttf ${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/${_name}.ttf)
   set(_hdr ${CMAKE_CURRENT_BINARY_DIR}/generated/fonts/font_${_name}.h)
   add_custom_command(OUTPUT ${_hdr}
@@ -241,8 +215,8 @@ endif()
 # --- Tests ----------------------------------------------------------------------
 enable_testing()
 file(GLOB FNERO_TEST_SRC CONFIGURE_DEPENDS tests/*.cpp)
-if(EMSCRIPTEN)  # Node has no browser window for SDL's GPU test.
-  list(REMOVE_ITEM FNERO_TEST_SRC ${CMAKE_CURRENT_SOURCE_DIR}/tests/fog_fluid_test.cpp)
+if(EMSCRIPTEN)  # Node has no browser window for SDL's GPU tests.
+  list(FILTER FNERO_TEST_SRC EXCLUDE REGEX "/(fog_fluid|culling)_test.cpp$")
 endif()
 add_executable(fnero_tests ${FNERO_TEST_SRC})
 target_link_libraries(fnero_tests PRIVATE doctest::doctest fnero_ui)

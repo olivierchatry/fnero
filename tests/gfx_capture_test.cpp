@@ -1,4 +1,4 @@
-// C++ only (codex final review, finding 10): the capture helpers report failures instead of
+// The capture helpers report failures instead of
 // passing an empty or partial image. The GPU paths are covered by the scripted capture with
 // FNERO_FAULT_DOWNLOAD=1, which must exit non-zero.
 #include <doctest/doctest.h>

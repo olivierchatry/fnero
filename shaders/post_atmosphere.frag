@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// postFx.ts AtmosphereShader. Depth-aware atmosphere: gradient sky + sun disc on background pixels,
+// Depth-aware atmosphere: gradient sky + sun disc on background pixels,
 // exp² distance fog plus analytic exponential height fog (dense haze filling the void under the
 // elevated track) with forward Mie-like sun in-scattering, then screen-space volumetric light shafts
 // (god rays) marched toward the sun through the sky mask so track, pylons and skyline occlude them.
@@ -20,7 +20,7 @@ FRAG_UBO(1) AtmosphereBlock {
   vec4 uSkyHorizon4;
   vec4 uFogColor4;
   vec4 uHeightFogColor4;
-  vec4 uFogParams;         // uFogDensity, uHeightFog, uHeightFalloff, uHeightBase
+  vec4 uFogParams;         // uFogDensity, uHeightFog, uHeightFalloff
   vec4 uRayParams;         // uGodRays, uSunDisc
   vec4 uSkyBands[9];       // BG2 sky colours from the horizon upwards
 };
@@ -37,7 +37,6 @@ FRAG_UBO(1) AtmosphereBlock {
 #define uFogDensity uFogParams.x
 #define uHeightFog uFogParams.y
 #define uHeightFalloff uFogParams.z
-#define uHeightBase uFogParams.w
 #define uGodRays uRayParams.x
 #define uSunDisc uRayParams.y
 
@@ -66,7 +65,7 @@ void main() {
   vec3 dir = normalize(worldAt(vUv, 1.0) - uCamPos);
   float mu = max(dot(dir, uSunDir), 0.0);
   vec3 scatter = uSunColor * (pow(mu, 12.0) * 0.25 + pow(mu, 96.0) * 0.8);
-  float jitter = fract(52.9829189 * fract(dot(glFragCoord(uSunUVTarget.z), vec2(0.06711056, 0.00583715))));
+  float jitter = interleavedGradientNoise(glFragCoord(uSunUVTarget.z));
   bool isSky = depth >= 0.99999;
 
   if (isSky) {
@@ -76,12 +75,7 @@ void main() {
     float dist = length(d);
     float fd = uFogDensity * dist;
     float distTrans = exp(-fd * fd);
-    // Closed-form integral of density = a * exp(-b * (y - base)) along the view ray.
-    float b = uHeightFalloff;
-    float by = b * d.y;
-    float line = abs(by) > 1e-4 ? (1.0 - exp(-by)) / by : 1.0;
-    float heightOpt = uHeightFog * exp(-b * (uCamPos.y - uHeightBase)) * line * dist;
-    float heightTrans = exp(-min(heightOpt, 30.0));
+    float heightTrans = exp(-min(heightFogOptical(uCamPos.y, d.y, dist, uHeightFog, uHeightFalloff), 30.0));
     vec3 fogged = mix(uHeightFogColor + scatter * 0.35, col, heightTrans);
     fogged = mix(uFogColor + scatter * 0.25, fogged, distTrans);
     // At the two backdrop radii the track's exp² fog would be opaque.

@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <exception>
+#include <numbers>
 #include <optional>
 #include <thread>
 #include <unordered_map>
@@ -16,7 +17,7 @@ namespace fnero {
 struct VoxelHovercraftGpu {
   gfx::Mesh hull, shadow, trail;
   std::vector<gfx::Mesh> rudders;
-  gfx::Mesh hullCoarse;  // Task 12: original-resolution hull for far machines
+  gfx::Mesh hullCoarse;  // Original-resolution hull for far machines
   std::vector<gfx::Mesh> ruddersCoarse;
   gfx::InstancedMesh petals;  // every petal of every nozzle, in body space
 };
@@ -28,7 +29,7 @@ std::shared_ptr<const gfx::Geometry> partGeometry(const HullPart& part) {
   return std::static_pointer_cast<const gfx::Geometry>(part.meshCache);
 }
 
-// Task 12: the fine render hull's meshes, the only thing kept of it (on the machineHull() it refines,
+// The fine render hull's meshes, the only thing kept of it (on the machineHull() it refines,
 // Hull::fineMeshes). Its voxels are dropped once meshed.
 struct FineMeshes {
   std::vector<std::shared_ptr<const gfx::Geometry>> parts;  // hull, then rudders
@@ -171,7 +172,7 @@ gfx::Geometry hullGeometry(const HullPart& part) {
   std::array<double, 3> corner{0, 0, 0};
   const std::array<double, 6> shade{0.82, 0.9, 0.65, 1, 0.86, 0.94};
   auto cell = [&](int64_t index) -> uint32_t {
-    return index >= 0 && index < int64_t(cells.size()) ? cells[size_t(index)] : 0;  // undefined is falsy
+    return index >= 0 && index < int64_t(cells.size()) ? cells[size_t(index)] : 0;
   };
   // Smooth normal at a grid corner: from the solid cells toward the empty ones within a few voxels,
   // so a staircase of steps gets the normal of the slope it approximates. Shared by every quad there.
@@ -287,7 +288,7 @@ std::unique_ptr<VoxelHovercraftRig> buildVoxelHovercraft(const FZeroRomData& rom
   auto rig = std::make_unique<VoxelHovercraftRig>();
 
   const Hull& model = machineHull(rom, paletteIndex, isExplosiveBumper);
-  // Task 12 (C++ only): the meshes come from the twice-as-fine render hull. Its rudder pivots are the
+  // The meshes come from the twice-as-fine render hull. Its rudder pivots are the
   // exact doubles of the collision hull's at half the unit, so every world position below is unchanged;
   // jets, paint, scale and the contact shadow still come from `model`.
   const FineMeshes& fine = fineMeshes(rom, paletteIndex, isExplosiveBumper);
@@ -302,7 +303,6 @@ std::unique_ptr<VoxelHovercraftRig> buildVoxelHovercraft(const FZeroRomData& rom
   hullMat.roughness = 0.38f;
   hullMat.clearcoat = 0.55f;
   hullMat.clearcoatRoughness = 0.18f;
-  hullMat.envMapIntensity = 1.25f;
 
   const double fineUnit = fine.unit;
   for (size_t p = 0; p < fine.parts.size(); p++) {
@@ -325,7 +325,7 @@ std::unique_ptr<VoxelHovercraftRig> buildVoxelHovercraft(const FZeroRomData& rom
   shadowGeo.colors[0].a = 1;
   // shadowGeo.rotateX(-PI / 2).scale(sx, 1, sz), with three's double matrix math on the positions.
   const std::vector<glm::vec3> flat = shadowGeo.positions;
-  const double angle = -3.141592653589793 / 2, c = std::cos(angle), s = std::sin(angle);
+  const double angle = -std::numbers::pi / 2, c = std::cos(angle), s = std::sin(angle);
   const double sx = k * width * unit / 2, sz = k * depth * unit / 2;
   shadowGeo.rotateX(float(angle));  // normals
   for (size_t i = 0; i < flat.size(); i++) {
@@ -340,8 +340,7 @@ std::unique_ptr<VoxelHovercraftRig> buildVoxelHovercraft(const FZeroRomData& rom
   rig->shadowMat.depthWrite = false;
   rig->shadow.position.y = 0.06;
 
-  rig->thrusters = createThrusters(rig->root, rig->body, model.jets, unit, k, model.paint);
-  rig->primaryColor = colorFromHex(model.paint);
+  rig->thrusters = Thrusters(rig->root, rig->body, model.jets, unit, k, model.paint);
   rig->primaryHex = model.paint;
   rig->cockpit = glm::vec4(cockpitOf(model) * (unit * k));
   return rig;
@@ -370,6 +369,8 @@ void MachineRenderer::selectDetail(VoxelHovercraftRig& rig, const gfx::Camera& c
 }
 
 void MachineRenderer::upload(VoxelHovercraftRig& rig) {
+  const uint32_t jets = uint32_t(rig.thrusters.jets.size());
+  std::vector<glm::vec3> colors;  // of the petals, sent once
   if (!rig.gpu) {
     rig.gpu = std::make_unique<VoxelHovercraftGpu>();
     rig.gpu->hull = gfx::Mesh(*dev_, *rig.hull.geometry);
@@ -377,15 +378,19 @@ void MachineRenderer::upload(VoxelHovercraftRig& rig) {
     if (rig.hullCoarse) rig.gpu->hullCoarse = gfx::Mesh(*dev_, *rig.hullCoarse);
     for (const auto& rudder : rig.ruddersCoarse) rig.gpu->ruddersCoarse.emplace_back(*dev_, *rudder);
     rig.gpu->shadow = gfx::Mesh(*dev_, *rig.shadow.geometry);
-    rig.gpu->petals = gfx::InstancedMesh(*dev_, petalGeometry(), uint32_t(rig.thrusters.jets.size()) * PETALS);
-    for (uint32_t i = 0; i < rig.gpu->petals.count; i++)
-      rig.gpu->petals.setColorAt(i, gfx::hexColor(i % 2 ? 0x4c525c : 0x9aa1ab));
+    if (jets) {
+      rig.gpu->trail = gfx::Mesh(*dev_, rig.thrusters.trail);
+      rig.gpu->petals = gfx::InstancedMesh(*dev_, petalGeometry(), jets * PETALS);
+      for (uint32_t i = 0; i < jets * PETALS; i++) colors.push_back(gfx::hexColor(i % 2 ? 0x4c525c : 0x9aa1ab));
+    }
+  } else if (jets) {
+    rig.gpu->trail.update(rig.thrusters.trail);
   }
-  thrusters_.uploadTrail(*dev_, rig.thrusters, rig.gpu->trail);
-  gfx::InstancedMesh& petals = rig.gpu->petals;
-  for (uint32_t i = 0; i < petals.count; i++)
-    petals.setMatrixAt(i, glm::mat4(rig.thrusters.jets[i / PETALS].matrix() * rig.thrusters.petal(i % PETALS)));
-  petals.upload();
+  if (!jets) return;
+  std::array<glm::mat4, size_t(MAX_JETS) * PETALS> petals;
+  for (uint32_t i = 0; i < jets * PETALS; i++)
+    petals[i] = glm::mat4(rig.thrusters.jets[i / PETALS].matrix() * rig.thrusters.petal(i % PETALS));
+  rig.gpu->petals.upload(std::span(petals).first(jets * PETALS), colors);
 }
 
 void MachineRenderer::drawOpaque(gfx::Pass& pass, const gfx::RenderTarget& target, gfx::MeshRenderer& renderer,
@@ -418,7 +423,6 @@ void MachineRenderer::drawBody(gfx::Pass& pass, const gfx::RenderTarget& target,
   metal.vertexColors = true;
   metal.metalness = 0.55f;
   metal.roughness = 0.5f;
-  metal.envMapIntensity = rig.hullMat.envMapIntensity;
   metal.emissive = glm::vec3(rig.thrusters.color);
   metal.emissiveMap = &petalGlow_;
   metal.transparent = hullMat.transparent;

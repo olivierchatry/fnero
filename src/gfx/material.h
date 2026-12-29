@@ -3,8 +3,7 @@
 // that draws meshes with them (three's built-in material path).
 //
 // Contract:
-// - StandardMaterial = the fields the TS sets on MeshStandardMaterial / MeshPhysicalMaterial (all
-//   with three's defaults); clearcoat 0 is plain MeshStandardMaterial. Colours are linear (use
+// - StandardMaterial = three's MeshStandardMaterial, or MeshPhysicalMaterial with a clearcoat. Colours are linear (use
 //   hexColor()). The shader is a port of three r188's physical lighting (see shaders/pbr.frag).
 //   BasicMaterial = MeshBasicMaterial (unlit).
 // - Lights follow three's physically-correct conventions (r155+): directional/hemisphere radiance is
@@ -19,11 +18,12 @@
 // - MeshRenderer::setLights() pushes the light block for following draws; draw() picks (and caches)
 //   the pipeline for the material + target formats of the open pass, so the pass's RenderTarget
 //   must be given. Draw order is the caller's: opaque first, then transparent back to front
-//   (three's renderOrder / depth sort). No frustum culling.
-#include <array>
+//   (three's renderOrder / depth sort). Meshes with sectors skip those out of view.
 #include <cstdint>
 #include <glm/glm.hpp>
+#include <numbers>
 #include <optional>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -43,16 +43,13 @@ struct StandardMaterial {
   float emissiveIntensity = 1;
   float roughness = 1, metalness = 0;
   float clearcoat = 0, clearcoatRoughness = 0;  // MeshPhysicalMaterial
-  float envMapIntensity = 1;
   bool vertexColors = false;
   bool transparent = false;
   float opacity = 1;
-  bool depthWrite = true;
-  Side side = Side::front;
   const Texture* map = nullptr;          // sRGB colour texture (multiplies color)
   const Texture* emissiveMap = nullptr;  // sRGB or linear HDR texture (multiplies emissive)
   SDL_GPUSampler* mapSampler = nullptr;  // null: three default (linear mipmapped, clamp to edge)
-  // Task 12 (track deck only): per-tile texture for pbr.frag's deckColor(); `map` is then the tile
+  // Per-tile texture for pbr.frag's deckColor(); `map` is then the tile
   // atlas, both sampled with mapSampler, and emissiveMap must be null (they share a slot).
   const Texture* deckTiles = nullptr;
   // Voxel hulls: world size of one voxel (0: off). The mesh then carries a smooth normal and its face
@@ -67,9 +64,6 @@ struct BasicMaterial {
   bool transparent = false;
   float opacity = 1;
   bool depthWrite = true;
-  Side side = Side::front;
-  const Texture* map = nullptr;
-  SDL_GPUSampler* mapSampler = nullptr;
 };
 
 struct HemisphereLight {
@@ -84,12 +78,12 @@ struct DirectionalLight {
 };
 struct PointLight {
   glm::vec3 color{1.0f};
-  float intensity = 1, distance = 0, decay = 2;
+  float intensity = 1;
   glm::vec3 position{0.0f};
 };
 struct SpotLight {
   glm::vec3 color{1.0f};
-  float intensity = 1, distance = 0, angle = 3.14159265f / 3, penumbra = 0, decay = 2;
+  float intensity = 1, angle = std::numbers::pi_v<float> / 3, penumbra = 0;
   glm::vec3 position{0, 1, 0}, target{0.0f};
 };
 
@@ -103,7 +97,7 @@ struct Lights {
 struct DirectionalLightShadow {
   uint32_t mapSize = 512;
   float cameraNear = 0.5f, cameraFar = 500, left = -5, right = 5, top = 5, bottom = -5;
-  float bias = 0, radius = 1;
+  float bias = 0;
 };
 
 class ShadowMap {
@@ -125,28 +119,38 @@ class MeshRenderer {
 
   void setLights(Pass& pass, const Lights& lights, const EnvironmentMap* environment = nullptr,
                  const ShadowMap* shadow = nullptr);
-  void draw(Pass& pass, const RenderTarget& target, const Mesh& mesh, const glm::mat4& model,
-            const StandardMaterial& material, bool receiveShadow = false);
-  void draw(Pass& pass, const RenderTarget& target, const InstancedMesh& mesh, const glm::mat4& model,
-            const StandardMaterial& material, bool receiveShadow = false);
-  void draw(Pass& pass, const RenderTarget& target, const Mesh& mesh, const glm::mat4& model,
-            const BasicMaterial& material);
-  void draw(Pass& pass, const RenderTarget& target, const InstancedMesh& mesh, const glm::mat4& model,
-            const BasicMaterial& material);
-  // Shadow casters (pass on ShadowMap::target, camera = shadow.camera). side = the material's side.
-  void drawDepth(Pass& pass, const RenderTarget& target, const Mesh& mesh, const glm::mat4& model, Side side = Side::front);
-  void drawDepth(Pass& pass, const RenderTarget& target, const InstancedMesh& mesh, const glm::mat4& model,
-                 Side side = Side::front);
+  // mesh: a Mesh or an InstancedMesh; material: a StandardMaterial or a BasicMaterial.
+  template <class M, class Material>
+  void draw(Pass& pass, const RenderTarget& target, const M& mesh, const glm::mat4& model, const Material& material,
+            bool receiveShadow = false) {
+    if (empty(mesh)) return;
+    bind(pass, target, std::is_same_v<M, InstancedMesh>, material, receiveShadow);
+    drawMesh(pass, mesh, model, material.vertexColors);
+  }
+  // Shadow casters (pass on ShadowMap::target, camera = shadow.camera).
+  template <class M>
+  void drawDepth(Pass& pass, const RenderTarget& target, const M& mesh, const glm::mat4& model) {
+    if (empty(mesh)) return;
+    pass.bind(pipeline(Kind::depth, std::is_same_v<M, InstancedMesh>, false, true, target));
+    drawMesh(pass, mesh, model, false);
+  }
 
   // 1x1 fallbacks (also handy for ShaderMaterial ports with optional textures).
   Texture white, blackCube, dfgLut, depthOne;
 
  private:
+  static bool empty(const Mesh& mesh) { return mesh.vertexCount == 0; }
+  static bool empty(const InstancedMesh& mesh) { return mesh.count == 0; }
+  static void drawMesh(Pass& pass, const Mesh& mesh, const glm::mat4& model, bool vertexColors) {
+    pass.drawVisible(mesh, model, vertexColors);
+  }
+  static void drawMesh(Pass& pass, const InstancedMesh& mesh, const glm::mat4& model, bool vertexColors) {
+    pass.draw(mesh, model, vertexColors);
+  }
   enum class Kind : uint8_t { standard, basic, depth };
-  const Pipeline& pipeline(Kind kind, bool instanced, bool transparent, bool depthWrite, Side side,
-                           const RenderTarget& target);
-  void bindStandard(Pass& pass, const StandardMaterial& m, bool receiveShadow);
-  void bindBasic(Pass& pass, const BasicMaterial& m);
+  const Pipeline& pipeline(Kind kind, bool instanced, bool transparent, bool depthWrite, const RenderTarget& target);
+  void bind(Pass& pass, const RenderTarget& target, bool instanced, const StandardMaterial& m, bool receiveShadow);
+  void bind(Pass& pass, const RenderTarget& target, bool instanced, const BasicMaterial& m, bool);
 
   Device* dev_ = nullptr;
   std::unordered_map<uint64_t, Pipeline> pipelines_;

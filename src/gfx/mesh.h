@@ -8,13 +8,13 @@
 //   attribute (e.g. thrusters' aDir/aST) may be stored in `normals`/`colors`; the shader reads it at
 //   that location under its own name (see shaders/common.glsl). indices may be empty (non-indexed).
 // - The builders reproduce three's vertex order, normals and uvs (uv v = 1 at the top, as in three).
-// - Mesh uploads on construction; update() re-uploads (reallocating when it grows). Like any upload,
+// - Mesh uploads on construction; update() streams new vertices for the same triangles. Like any upload,
 //   both must happen outside an open gfx::Pass.
-// - InstancedMesh: setMatrixAt/setColorAt edit CPU copies; call upload() where TS sets
-//   `instanceMatrix.needsUpdate` / `instanceColor.needsUpdate`. Colours default to white (no
-//   instanceColor in three multiplies by 1 too). `count` = instances drawn (<= capacity()).
+// - InstancedMesh draws the instances of the last upload(), none before it.
+#include <cmath>
 #include <cstdint>
 #include <glm/glm.hpp>
+#include <span>
 #include <vector>
 
 #include "gfx/resources.h"
@@ -29,8 +29,6 @@ struct Geometry {
 
   Geometry& applyMatrix4(const glm::mat4& m);  // positions by m, normals by its normal matrix
   Geometry& rotateX(float angle);
-  Geometry& rotateY(float angle);
-  Geometry& rotateZ(float angle);
   Geometry& translate(float x, float y, float z);
   Geometry& scale(float x, float y, float z);
 };
@@ -45,33 +43,31 @@ Geometry sphereGeometry(float radius = 1, int widthSegments = 32, int heightSegm
 class Mesh {
  public:
   Mesh() = default;
-  Mesh(Device& dev, const Geometry& geometry);
-  void update(const Geometry& geometry);
+  Mesh(Device& dev, const Geometry& geometry, bool cull = true);  // cull: build the sectors
+  void update(const Geometry& geometry);  // same vertex count, `indices` are ignored
 
   Buffer vertices, indices;
   uint32_t vertexCount = 0, indexCount = 0;
 
- private:
-  Device* dev_ = nullptr;
+  // The indices are sorted into square sectors, so that Pass::drawVisible() can skip those out of view.
+  // None without `cull` or indices, or after an update(): the mesh is drawn whole.
+  struct Sector {
+    uint32_t firstIndex = 0, indexCount = 0;
+    glm::vec3 low{INFINITY}, high{-INFINITY};
+  };
+  std::vector<Sector> sectors;
 };
 
 class InstancedMesh {
  public:
   InstancedMesh() = default;
-  InstancedMesh(Device& dev, const Geometry& geometry, uint32_t count);
-  void setMatrixAt(uint32_t index, const glm::mat4& matrix) { matrices_[index] = matrix; }
-  void setColorAt(uint32_t index, const glm::vec3& color) { colors_[index] = color; }
-  const glm::mat4& getMatrixAt(uint32_t index) const { return matrices_[index]; }
-  void upload();
-  uint32_t capacity() const { return uint32_t(matrices_.size()); }
+  InstancedMesh(Device& dev, const Geometry& geometry, uint32_t capacity);
+  // colors: one per matrix, or none to keep those of the last upload (white at first).
+  void upload(std::span<const glm::mat4> matrices, std::span<const glm::vec3> colors = {});
 
   Mesh mesh;
   Buffer instanceMatrix, instanceColor;
   uint32_t count = 0;
-
- private:
-  std::vector<glm::mat4> matrices_;
-  std::vector<glm::vec3> colors_;
 };
 
 }  // namespace fnero::gfx

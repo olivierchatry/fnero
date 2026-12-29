@@ -1,5 +1,4 @@
-// The air around the ships (render/fog_fluid.h), run on the real GPU. No TS counterpart.
-#include <SDL3/SDL.h>
+// The air around the ships (render/fog_fluid.h), run on the real GPU.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -8,7 +7,7 @@
 #include <vector>
 
 #include "gfx/capture.h"
-#include "gfx/device.h"
+#include "headless_gpu.h"
 #include "render/fog_fluid.h"
 #include "render/voxel_environment.h"
 #include "rom/fzero_rom_parser.h"
@@ -66,18 +65,12 @@ Wake fly(gfx::Device& dev, double fps, float load, glm::dvec2 wind = {0, 0}, boo
 }  // namespace
 
 TEST_CASE("the air rolls up behind the wings, and only there") {
-  SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
-  struct Video {
-    bool on = SDL_InitSubSystem(SDL_INIT_VIDEO);
-    ~Video() { SDL_QuitSubSystem(SDL_INIT_VIDEO); }
-  } video;
-  gfx::Device dev;
-  if (video.on) dev.gpu = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL, false, nullptr);
+  HeadlessGpu gpu;
+  gfx::Device& dev = gpu.dev;
   if (!dev.gpu) {
     MESSAGE("skipped, no GPU here: " << SDL_GetError());
     return;
   }
-  dev.msl = (SDL_GetGPUShaderFormats(dev.gpu) & SDL_GPU_SHADERFORMAT_MSL) != 0;
 
   // Calm fog drifts with the wind without a ripple.
   const Wake calm = fly(dev, 60, 0, {20, -9});

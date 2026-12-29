@@ -9,23 +9,8 @@
 namespace fnero {
 namespace {
 
-struct MachineInfo {
-  const char *name, *pilot, *number, *body, *boost, *grip;
-};
-
-constexpr MachineInfo MACHINE_INFO[4] = {
-    {"BLUE FALCON", "CAPTAIN FALCON", "07", "B", "C", "B"},
-    {"WILD GOOSE", "PICO", "06", "A", "B", "C"},
-    {"GOLDEN FOX", "DR. STEWART", "03", "D", "A", "D"},
-    {"FIRE STINGRAY", "SAMURAI GOROH", "05", "B", "D", "A"},
-};
-// The Satellaview game names no pilots and grades nothing.
-constexpr MachineInfo BS_MACHINE_INFO[4] = {
-    {"BLUE THUNDER", "", "", "", "", ""},
-    {"GREEN AMAZONE", "", "", "", "", ""},
-    {"LUNA BOMBER", "", "", "", "", ""},
-    {"FIRE SCORPION", "", "", "", "", ""},
-};
+constexpr std::array<const char*, 4> MACHINE_NAMES{"BLUE FALCON", "WILD GOOSE", "GOLDEN FOX", "FIRE STINGRAY"};
+constexpr std::array<const char*, 4> BS_MACHINE_NAMES{"BLUE THUNDER", "GREEN AMAZONE", "LUNA BOMBER", "FIRE SCORPION"};
 
 using Rom = std::span<const uint8_t>;
 
@@ -133,9 +118,8 @@ std::array<GhostRun, 5> readGhosts(Rom rom) {
 }
 
 // Strip optional 512-byte SMC copier header and validate SNES F-Zero LoROM.
-// C++ only (ROM hardening): a SNES ROM is a whole number of 32 KB banks, optionally behind a
-// 512-byte copier header, and F-Zero needs 512 KB; anything above MAX_ROM_FILE_BYTES is refused
-// (the TS accepted any size >= 512 KB and only stripped the header from exactly 512.5 KB).
+// A SNES ROM is a whole number of 32 KB banks, optionally behind a
+// 512-byte copier header, and F-Zero needs 512 KB; anything above MAX_ROM_FILE_BYTES is refused.
 Rom normalizeRom(Rom input) {
   Rom rom = input;
   if (!isPlausibleRomFileSize(input.size())) {
@@ -217,17 +201,18 @@ bool isPlausibleRomFileSize(uintmax_t bytes) {
 }
 
 std::vector<uint8_t> readRomFile(const std::string& path) {
+  const std::string name = path.substr(path.find_last_of("/\\") + 1);  // for the messages: the card is narrow
   std::ifstream file(path, std::ios::binary | std::ios::ate);
-  if (!file) throw std::runtime_error("Cannot open ROM file: " + path);
+  if (!file) throw std::runtime_error("Cannot open ROM file: " + name);
   const std::streamoff size = file.tellg();
-  if (size < 0) throw std::runtime_error("Cannot read ROM file: " + path);
+  if (size < 0) throw std::runtime_error("Cannot read ROM file: " + name);
   if (!isPlausibleRomFileSize(static_cast<uintmax_t>(size))) {
-    throw std::runtime_error("Not an F-Zero SNES ROM (" + std::to_string(size) + " bytes): " + path);
+    throw std::runtime_error("Not an F-Zero SNES ROM (" + std::to_string(size) + " bytes): " + name);
   }
   std::vector<uint8_t> bytes(static_cast<size_t>(size));
   file.seekg(0);
   file.read(reinterpret_cast<char*>(bytes.data()), size);
-  if (file.gcount() != size) throw std::runtime_error("Cannot read ROM file: " + path);
+  if (file.gcount() != size) throw std::runtime_error("Cannot read ROM file: " + name);
   return bytes;
 }
 
@@ -274,12 +259,10 @@ FZeroRomData parseFZeroRom(std::span<const uint8_t> rawInput) {
     data.ghosts = readGhosts(file);
   }
   const Rom rom = data.rawRom;
-  data.title = data.satellaview ? "BS F-ZERO GRAND PRIX 2" : readTitle(rom);
-  data.regionCode = rom[0x7fd9];
-  data.isPal = !data.satellaview && data.regionCode >= 0x02 && data.regionCode <= 0x0c;
+  data.isPal = !data.satellaview && rom[0x7fd9] >= 0x02 && rom[0x7fd9] <= 0x0c;  // region code
   data.checksum = rom[0x7fde] | (rom[0x7fdf] << 8);
 
-  // C++ only (ROM hardening): tables the simulation indexes without a bounds check.
+  // Tables the simulation indexes without a bounds check.
   // $00:E8AF..$E8CE (courseHeading) holds angles of the 192-step circle tables.
   for (size_t pc = 0x68af; pc <= 0x68ce; pc++)
     if (rom[pc] >= 192) throw std::runtime_error("F-Zero ROM course heading table out of range");
@@ -305,12 +288,8 @@ FZeroRomData parseFZeroRom(std::span<const uint8_t> rawInput) {
       m.accelCurve[k] = static_cast<uint8_t>(readU8(rom, 0x02, accelStart + k));
       m.turnCurve[k] = static_cast<uint8_t>(readU8(rom, 0x02, turnStart + k));
     }
-    const MachineInfo& info = (data.satellaview ? BS_MACHINE_INFO : MACHINE_INFO)[i];
     m.id = i;
-    m.name = info.name;
-    m.pilot = info.pilot;
-    m.number = info.number;
-    m.grades = {info.body, info.boost, info.grip};
+    m.name = (data.satellaview ? BS_MACHINE_NAMES : MACHINE_NAMES)[size_t(i)];
     m.topSpeed = readU16(rom, 0x00, 0xfa8f + i * 2);
     m.slipSpeedThreshold = readU16(rom, 0x00, 0xfa97 + i * 2);
     m.slipAngleThreshold = readU8(rom, 0x00, 0xfa7f + i);
@@ -320,6 +299,8 @@ FZeroRomData parseFZeroRom(std::span<const uint8_t> rawInput) {
     m.coastDecel = readU8(rom, 0x00, 0xfaa7 + i);
     m.overspeedDecel = readU8(rom, 0x00, 0xfaab + i);
     m.wallMinSpeed = readU16(rom, 0x00, 0xfacb + i * 2);
+    // The rails subtract from the speed above these: it must never fall below zero.
+    if (m.wallMinSpeed < 0x10 || m.topSpeed < m.overspeedDecel) throw std::runtime_error("F-Zero ROM machine table out of range");
     m.lowPowerSlope = readU16(rom, 0x00, 0xfad3 + i * 2);
     m.wallStunFrames = readU8(rom, 0x00, 0xfaeb + i);
     m.damageCar = readU8(rom, 0x00, 0xfab3 + i);
@@ -369,7 +350,7 @@ FZeroRomData parseFZeroRom(std::span<const uint8_t> rawInput) {
     const int32_t desc = data.satellaview ? rom[BS_DESCRIPTORS + t] : readU8(rom, 0x02, 0xe129 + t);
     int32_t venueId = desc & 0x0f;
     int32_t variant = (desc >> 4) - 0x0c;
-    // C++ only (ROM hardening): venue tables (scenery, music, palettes) have nine entries.
+    // Venue tables (scenery, music, palettes) have nine entries.
     if (venueId >= static_cast<int32_t>(VENUE_NAMES.size())) throw std::runtime_error("Invalid track descriptor");
     if (venueId == 7 && (variant < 0 || variant > 2)) throw std::runtime_error("Invalid track descriptor");
     const int32_t paletteIndex = venueId == 7 ? muteCityPalIds[variant] : venueId;
@@ -380,13 +361,10 @@ FZeroRomData parseFZeroRom(std::span<const uint8_t> rawInput) {
     const TrackCatalogEntry& cat = catalog[t];
     data.trackList.push_back({
         t,
-        cat.league,
         cat.leagueIndex,
         cat.trackInLeague,
         std::string(cat.name),
         venueId,
-        venueId < static_cast<int32_t>(VENUE_NAMES.size()) ? std::string(VENUE_NAMES[venueId])
-                                                           : "Venue " + std::to_string(venueId),
         variant,
         desc,
         paletteIndex,
@@ -418,7 +396,7 @@ const DecodedTrack& FZeroRomData::decodeTrack(int32_t trackIndex) const {
     size_t outPos = 0;
 
     for (int32_t c = 0; c < count; c++) {
-      // C++ only (ROM hardening): $00:A484 lists 7 banks; the TS read undefined (bank 0) past it.
+      // $00:A484 lists 7 banks.
       if ((bankIdx & 0x0f) >= 7) throw std::runtime_error("F-Zero ROM track data uses an unknown bank");
       const size_t pc = snesToPc(bankLut[bankIdx & 0x0f], addr);
       if (!unpack9) {
@@ -457,7 +435,7 @@ const DecodedTrack& FZeroRomData::decodeTrack(int32_t trackIndex) const {
 
   // Reconstruct WRAM bank $7F (64 KB) exactly as $00:9F06 does
   std::vector<uint8_t> ram7f(0x10000);
-  // Out-of-range typed array reads are undefined in TS, which acts as 0 here.
+  // 0 past its end.
   const auto ram = [&](int32_t i) -> int32_t { return i < 0x10000 ? ram7f[i] : 0; };
   const auto ramSet = [&](const std::vector<uint8_t>& src, size_t at) {
     if (at + src.size() > ram7f.size()) throw std::runtime_error("F-Zero track data overflows WRAM");
@@ -552,7 +530,7 @@ const DecodedTrack& FZeroRomData::decodeTrack(int32_t trackIndex) const {
       curX = (curX + dx) & 0xffff;
       curY = (curY + dy) & 0xffff;
       target.push_back({curX, curY, flags, aiParam1, aiParam2, aiParam3});
-      // C++ only (ROM hardening): the cartridge's longest course has 157 points. Without a cap a
+      // The cartridge's longest course has 157 points. Without a cap a
       // record that never ends would grow the lists until the reads leave the ROM.
       if (checkpoints.size() + altCheckpoints.size() > MAX_CHECKPOINTS)
         throw std::runtime_error("F-Zero ROM course has too many checkpoints");
@@ -562,7 +540,7 @@ const DecodedTrack& FZeroRomData::decodeTrack(int32_t trackIndex) const {
     if (segFlag == 0xff) break;
   }
 
-  // C++ only (ROM hardening): every consumer takes remainders by the primary list's length, and
+  // Every consumer takes remainders by the primary list's length, and
   // the world wraps at 8192 x 4096 SNES pixels. The cartridge's courses have 59..145 points.
   if (checkpoints.size() < MIN_CHECKPOINTS) throw std::runtime_error("F-Zero ROM course has too few checkpoints");
   for (const auto* list : {&checkpoints, &altCheckpoints})
@@ -613,10 +591,6 @@ const DecodedTrack& FZeroRomData::decodeTrack(int32_t trackIndex) const {
       const int32_t subIdx = ((tx & 1) << 1) | subY;
       const int32_t tileId = ram(tile2x2Ptr + subIdx);
       tiles[rowOutBase + tx] = static_cast<uint8_t>(tileId);
-
-      if (tileId >= 0xc8 && tileId <= 0xcb && tx >= minTx && tx <= maxTx && ty >= minTy && ty <= maxTy) {
-        decoded->mineTiles.push_back({tx, ty, tileId});
-      }
     }
   }
 

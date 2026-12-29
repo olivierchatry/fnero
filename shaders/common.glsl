@@ -5,14 +5,12 @@
 // Resource slots (SDL_GPU rules; MSL indices come from the binding number, so numbers must be
 // unique per resource kind within one shader):
 //   VERT_UBO(n) / FRAG_UBO(n)  uniform block pushed with Pass::vertexUniforms / fragmentUniforms(n)
-//   VERT_TEX(n) / FRAG_TEX(n)  sampled texture n (Pass::vertexTextures / fragmentTextures)
+//   FRAG_TEX(n)                sampled texture n (Pass::fragmentTextures)
 //   COMP_TEX(n)                compute sampled texture n
 //   COMP_RW(i, numTex)         compute read-write storage image i (give it a format qualifier, e.g.
 //                              `COMP_RW(0, 1) uniform writeonly image2D` + `layout(rgba16f)`), where
 //                              numTex = number of COMP_TEX textures in the shader. SPIR-V gets set 1
 //                              binding i; the MSL build (glslang -DFNERO_MSL) gets [[texture(numTex+i)]].
-//   COMP_RW_BUFFER(i, numRW, numUbo)  compute read-write storage buffer i: SPIR-V set 1 binding numRW+i
-//                              (after the RW images), MSL [[buffer(numUbo+i)]] (after the uniform blocks).
 //   COMP_UBO(n)                compute uniform block n
 //
 // Uniform slot conventions used by gfx::Pass::draw():
@@ -27,21 +25,17 @@
 
 #define VERT_UBO(n) layout(std140, set = 1, binding = n) uniform
 #define FRAG_UBO(n) layout(std140, set = 3, binding = n) uniform
-#define VERT_TEX(n) layout(set = 0, binding = n) uniform
 #define FRAG_TEX(n) layout(set = 2, binding = n) uniform
 #define COMP_TEX(n) layout(set = 0, binding = n) uniform
 #ifdef FNERO_MSL
 #define COMP_RW(i, numTex) layout(set = 1, binding = (numTex) + (i))
-#define COMP_RW_BUFFER(i, numRW, numUbo) layout(std430, set = 1, binding = (numUbo) + (i)) buffer
 #else
 #define COMP_RW(i, numTex) layout(set = 1, binding = (i))
-#define COMP_RW_BUFFER(i, numRW, numUbo) layout(std430, set = 1, binding = (numRW) + (i)) buffer
 #endif
 #define COMP_UBO(n) layout(std140, set = 2, binding = n) uniform
 
 #define CAMERA_BLOCK(set_macro) set_macro(0) CameraBlock { \
-  mat4 viewMatrix; mat4 projectionMatrix; vec3 cameraPosition; float cameraNear; \
-  mat4 projectionMatrixInverse; mat4 cameraMatrixWorld; vec4 viewport; }
+  mat4 viewMatrix; mat4 projectionMatrix; vec3 cameraPosition; }
 #define MODEL_BLOCK VERT_UBO(1) ModelBlock { mat4 modelMatrix; mat4 normalMatrix; vec4 modelFlags; }
 
 // three.js common.glsl helpers
@@ -53,10 +47,11 @@
 float pow2(const in float x) { return x * x; }
 // pow(b, e) for b >= 0 with the limits pow(0, e > 0) = 0 and pow(0, 0) = 1 (GLSL leaves both undefined).
 float powPositive(float b, float e) { return b > 0.0 ? pow(b, e) : (e > 0.0 ? 0.0 : 1.0); }
-vec3 pow2(const in vec3 x) { return x * x; }
 float pow4(const in float x) { float x2 = x * x; return x2 * x2; }
 float max3(const in vec3 v) { return max(max(v.x, v.y), v.z); }
 float luminance(const in vec3 rgb) { return dot(rgb, vec3(0.2126, 0.7152, 0.0722)); }
+// Jimenez's noise: any 3x3 block of pixels covers its whole range.
+float interleavedGradientNoise(vec2 pixel) { return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715)))); }
 
 vec2 uvToNdc(vec2 uv) { return vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0); }
 

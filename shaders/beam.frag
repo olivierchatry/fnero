@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// lightBeams.ts createBeamMaterial(): additive volumetric beam, fresnel edges, apex/base fades, dust.
+// Additive volumetric beam, fresnel edges, apex/base fades, dust.
 #include "common.glsl"
 
 layout(location = 0) in vec3 vN;

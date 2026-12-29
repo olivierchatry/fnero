@@ -7,7 +7,6 @@
 
 #include "gfx/device.h"
 #include "gfx/pass.h"
-#include "shaders/fullscreen_vert.h"
 #include "shaders/post_atmosphere_frag.h"
 #include "shaders/post_lens_frag.h"
 #include "shaders/volume_march_frag.h"
@@ -41,27 +40,7 @@ struct ResolveBlock {
   glm::vec4 uCamPosBlend;
 };
 
-// THREE.MathUtils.smoothstep(x, min, max)
-double smoothstep(double x, double min, double max) {
-  if (x <= min) return 0;
-  if (x >= max) return 1;
-  x = (x - min) / (max - min);
-  return x * x * (3 - 2 * x);
-}
-
-gfx::Pipeline fullscreenPipeline(gfx::Device& dev, gfx::ShaderSource frag, SDL_GPUTextureFormat format) {
-  gfx::PipelineDesc d;
-  d.vert = FNERO_SHADER(fullscreen_vert);
-  d.frag = frag;
-  d.vertexInput = gfx::VertexInput::none;
-  d.depthTest = d.depthWrite = false;
-  d.side = gfx::Side::double_side;  // the fullscreen triangle winds clockwise (FullScreenQuad has no culling)
-  d.colorFormat = format;
-  d.depthFormat = SDL_GPU_TEXTUREFORMAT_INVALID;
-  return gfx::Pipeline(dev, d);
-}
-
-void clearTarget(gfx::Device& dev, gfx::RenderTarget& rt) { gfx::Pass(dev, rt, {glm::vec4(0.0f)}); }
+void clearTarget(gfx::Device& dev, gfx::RenderTarget& rt) { gfx::Pass(dev, rt, SDL_GPU_LOADOP_CLEAR); }
 
 // Billows for the fog march: red is three octaves of noise, the rest its slope (0.5 = flat). Tiles.
 gfx::Texture billowTexture(gfx::Device& dev) {
@@ -108,15 +87,15 @@ gfx::Texture billowTexture(gfx::Device& dev) {
 PostFx::PostFx(gfx::Device& dev, gfx::Camera& camera, SDL_GPUTextureFormat outputFormat)
     : dev_(dev), camera_(camera) {
   scene_ = gfx::RenderTarget(dev, {1, 1, gfx::kHdrFormat, true});
-  fx_ = gfx::RenderTarget(dev, {1, 1, gfx::kHdrFormat, false});
-  raw_ = gfx::RenderTarget(dev, {1, 1, gfx::kHdrFormat, false});
-  history_ = gfx::RenderTarget(dev, {1, 1, gfx::kHdrFormat, false});
-  next_ = gfx::RenderTarget(dev, {1, 1, gfx::kHdrFormat, false});
+  fx_ = gfx::RenderTarget(dev, {1, 1});
+  raw_ = gfx::RenderTarget(dev, {1, 1});
+  history_ = gfx::RenderTarget(dev, {1, 1});
+  next_ = gfx::RenderTarget(dev, {1, 1});
   noise_ = billowTexture(dev);
-  march_ = fullscreenPipeline(dev, FNERO_SHADER(volume_march_frag), gfx::kHdrFormat);
-  resolve_ = fullscreenPipeline(dev, FNERO_SHADER(volume_resolve_frag), gfx::kHdrFormat);
-  atmosphere_ = fullscreenPipeline(dev, FNERO_SHADER(post_atmosphere_frag), gfx::kHdrFormat);
-  lens_ = fullscreenPipeline(dev, FNERO_SHADER(post_lens_frag), gfx::kHdrFormat);
+  march_ = gfx::Pipeline(dev, gfx::fullscreenPipeline(FNERO_SHADER(volume_march_frag)));
+  resolve_ = gfx::Pipeline(dev, gfx::fullscreenPipeline(FNERO_SHADER(volume_resolve_frag)));
+  atmosphere_ = gfx::Pipeline(dev, gfx::fullscreenPipeline(FNERO_SHADER(post_atmosphere_frag)));
+  lens_ = gfx::Pipeline(dev, gfx::fullscreenPipeline(FNERO_SHADER(post_lens_frag)));
   // new UnrealBloomPass(size, 0.25, 0.35, 3.0): only genuinely hot pixels bloom.
   bloom_ = gfx::Bloom(dev, 1, 1, 0.25f, 0.35f, 3.0f);
   output_ = gfx::OutputPass(dev, outputFormat);
@@ -146,7 +125,7 @@ void PostFx::setSize(uint32_t width, uint32_t height) {
   raw_.setSize(hw, hh);
   history_.setSize(width, height);
   next_.setSize(width, height);
-  // Fresh WebGL targets are zeroed; the resolve reads history (x0 on fresh frames) and NaN * 0 = NaN.
+  // Fresh targets hold anything; the resolve reads history (x0 on fresh frames) and NaN * 0 = NaN.
   for (gfx::RenderTarget* rt : {&raw_, &history_, &next_}) clearTarget(dev_, *rt);
   fresh_ = true;
 }
@@ -174,10 +153,6 @@ void PostFx::render(const FrameFx& fx, SDL_GPUTexture* output, uint32_t width, u
     v.uTargetFog = glm::vec4(float(raw_.height()), atm_.fogDensity, atm_.heightFog, atm_.heightFalloff);
     v.uSkullEye = glm::vec4(fx.skullBeam.origin, 0);
     v.uSkullDirection = glm::vec4(fx.skullBeam.direction, 0);
-    for (int i = 0; i < MAX_VOLUME_LIGHTS; i++) {
-      v.uLightPos[i] = glm::vec4(0, 0, 0, 1);
-      v.uLightDir[i] = glm::vec4(0, -1, 0, 0);
-    }
     for (int i = 0; i < n; i++) {
       const VolumeLight& l = fx.lights[i];
       v.uLightPos[i] = glm::vec4(l.pos, l.cosOuter);
@@ -210,21 +185,21 @@ void PostFx::render(const FrameFx& fx, SDL_GPUTexture* output, uint32_t width, u
   {
     // Fade shafts out as the sun leaves the view frustum or swings behind the camera.
     const glm::vec3 fwd = cam.getWorldDirection();
-    const double facing = smoothstep(glm::dot(fwd, fx.sunDir), 0.05, 0.45);
+    const double facing = glm::smoothstep(0.05, 0.45, double(glm::dot(fwd, fx.sunDir)));
     const glm::vec3 ndc = cam.project(fx.sunDir * 1000.0f + cam.position);
     const double edge = std::max(std::abs(ndc.x), std::abs(ndc.y));
     AtmosphereBlock a{};
     a.uInvProj = cam.projectionMatrixInverse;
     a.uCamWorld = cam.matrixWorld;
     a.uCamPosAspect = glm::vec4(cam.position, cam.aspect);
-    a.uSunDirVisible = glm::vec4(fx.sunDir, float(facing * (1 - smoothstep(edge, 1.0, 2.4))));
+    a.uSunDirVisible = glm::vec4(fx.sunDir, float(facing * (1 - glm::smoothstep(1.0, 2.4, edge))));
     a.uSunUVTarget = glm::vec4(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f, float(h), 0);  // top-left uv
     a.uSunColor = glm::vec4(sunColor_, 0);
     a.uSkyTop = glm::vec4(atm_.skyTop, 0);
     a.uSkyHorizon = glm::vec4(atm_.skyHorizon, 0);
     a.uFogColor = glm::vec4(atm_.fogColor, 0);
     a.uHeightFogColor = glm::vec4(atm_.heightFogColor, 0);
-    a.uFogParams = glm::vec4(atm_.fogDensity, atm_.heightFog, atm_.heightFalloff, -36.0f);  // uHeightBase
+    a.uFogParams = glm::vec4(atm_.fogDensity, atm_.heightFog, atm_.heightFalloff, 0);
     a.uRayParams = glm::vec4(atm_.godRays, atm_.sunDisc, 0, 0);
     a.uSkyBands = atm_.skyBands;
     gfx::Pass pass(dev_, fx_.color.get(), w, h);

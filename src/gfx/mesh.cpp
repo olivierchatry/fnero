@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <glm/gtc/matrix_transform.hpp>
+#include <numbers>
 
 #include "gfx/device.h"
 
@@ -9,7 +10,7 @@ namespace fnero::gfx {
 
 namespace {
 
-constexpr float kPi = 3.14159265358979323846f;
+constexpr float kPi = std::numbers::pi_v<float>;
 
 struct Vertex {
   glm::vec3 position, normal;
@@ -27,8 +28,6 @@ Geometry& Geometry::applyMatrix4(const glm::mat4& m) {
   return *this;
 }
 Geometry& Geometry::rotateX(float a) { return applyMatrix4(glm::rotate(glm::mat4(1.0f), a, {1, 0, 0})); }
-Geometry& Geometry::rotateY(float a) { return applyMatrix4(glm::rotate(glm::mat4(1.0f), a, {0, 1, 0})); }
-Geometry& Geometry::rotateZ(float a) { return applyMatrix4(glm::rotate(glm::mat4(1.0f), a, {0, 0, 1})); }
 Geometry& Geometry::translate(float x, float y, float z) {
   return applyMatrix4(glm::translate(glm::mat4(1.0f), {x, y, z}));
 }
@@ -189,39 +188,72 @@ Geometry sphereGeometry(float radius, int widthSegments, int heightSegments) {
   return g;
 }
 
-Mesh::Mesh(Device& dev, const Geometry& geometry) : dev_(&dev) { update(geometry); }
+// The triangles of `geo`, sector by sector, in their old order inside each.
+static std::vector<uint32_t> sortIntoSectors(const Geometry& geo, std::vector<Mesh::Sector>& sectors) {
+  constexpr float SIZE = 64;  // world units
+  const auto ground = [](const glm::vec3& p) { return glm::vec2(p.x, p.z); };
+  glm::vec3 low(INFINITY), high(-INFINITY);
+  for (const glm::vec3& p : geo.positions) low = glm::min(low, p), high = glm::max(high, p);
+  const glm::ivec2 grid = glm::ivec2(ground(high - low) / SIZE) + 1;
+  if (grid == glm::ivec2(1)) {
+    sectors = {{0, uint32_t(geo.indices.size()), low, high}};
+    return geo.indices;
+  }
+  sectors.resize(size_t(grid.x) * grid.y);
+  const auto sectorOf = [&](size_t triangle) -> Mesh::Sector& {  // the one of its first corner
+    const glm::ivec2 at(ground(geo.positions[geo.indices[triangle]] - low) / SIZE);
+    return sectors[size_t(at.y) * grid.x + at.x];
+  };
+  for (size_t t = 0; t < geo.indices.size(); t += 3) sectorOf(t).indexCount += 3;
+  uint32_t first = 0;
+  for (Mesh::Sector& s : sectors) s.firstIndex = first, first += s.indexCount, s.indexCount = 0;
+  std::vector<uint32_t> sorted(geo.indices.size());
+  for (size_t t = 0; t < geo.indices.size(); t += 3) {
+    Mesh::Sector& s = sectorOf(t);
+    for (size_t i = t; i < t + 3; i++) {
+      const glm::vec3& p = geo.positions[geo.indices[i]];
+      s.low = glm::min(s.low, p), s.high = glm::max(s.high, p);
+      sorted[s.firstIndex + s.indexCount++] = geo.indices[i];
+    }
+  }
+  std::erase_if(sectors, [](const Mesh::Sector& s) { return s.indexCount == 0; });
+  return sorted;
+}
+
+Mesh::Mesh(Device& dev, const Geometry& geo, bool cull)
+    : vertices(dev, SDL_GPU_BUFFERUSAGE_VERTEX, uint32_t(geo.positions.size() * sizeof(Vertex))),
+      vertexCount(uint32_t(geo.positions.size())),
+      indexCount(uint32_t(geo.indices.size())) {
+  update(geo);
+  if (!indexCount) return;
+  indices = Buffer(dev, SDL_GPU_BUFFERUSAGE_INDEX, indexCount * uint32_t(sizeof(uint32_t)));
+  indices.upload(cull ? sortIntoSectors(geo, sectors).data() : geo.indices.data(), indices.size());
+}
 
 void Mesh::update(const Geometry& geo) {
-  std::vector<Vertex> verts(geo.positions.size());
+  sectors.clear();  // no longer where the vertices are
+  std::vector<Vertex> verts(vertexCount);
   for (size_t i = 0; i < verts.size(); i++) {
     verts[i].position = geo.positions[i];
     verts[i].normal = i < geo.normals.size() ? geo.normals[i] : glm::vec3(0.0f);
     verts[i].color = i < geo.colors.size() ? geo.colors[i] : glm::vec4(1.0f);
     verts[i].uv = i < geo.uvs.size() ? geo.uvs[i] : glm::vec2(0.0f);
   }
-  vertexCount = uint32_t(verts.size());
-  indexCount = uint32_t(geo.indices.size());
-  const uint32_t vbytes = uint32_t(verts.size() * sizeof(Vertex));
-  const uint32_t ibytes = uint32_t(geo.indices.size() * sizeof(uint32_t));
-  if (vbytes > vertices.size()) vertices = Buffer(*dev_, SDL_GPU_BUFFERUSAGE_VERTEX, vbytes);
-  if (ibytes > indices.size()) indices = Buffer(*dev_, SDL_GPU_BUFFERUSAGE_INDEX, ibytes);
-  vertices.upload(verts.data(), vbytes);
-  if (ibytes) indices.upload(geo.indices.data(), ibytes);
+  vertices.upload(verts.data(), uint32_t(verts.size() * sizeof(Vertex)));
 }
 
 InstancedMesh::InstancedMesh(Device& dev, const Geometry& geometry, uint32_t capacity)
-    : mesh(dev, geometry),
-      instanceMatrix(dev, SDL_GPU_BUFFERUSAGE_VERTEX, std::max(1u, capacity) * 64),
-      instanceColor(dev, SDL_GPU_BUFFERUSAGE_VERTEX, std::max(1u, capacity) * 12),
-      count(capacity),
-      matrices_(std::max(1u, capacity), glm::mat4(1.0f)),
-      colors_(std::max(1u, capacity), glm::vec3(1.0f)) {
-  upload();
+    : mesh(dev, geometry, false),
+      instanceMatrix(dev, SDL_GPU_BUFFERUSAGE_VERTEX, std::max(1u, capacity) * uint32_t(sizeof(glm::mat4))),
+      instanceColor(dev, SDL_GPU_BUFFERUSAGE_VERTEX, std::max(1u, capacity) * uint32_t(sizeof(glm::vec3))) {
+  const std::vector<glm::vec3> white(capacity, glm::vec3(1.0f));
+  instanceColor.upload(white.data(), uint32_t(white.size() * sizeof(glm::vec3)));
 }
 
-void InstancedMesh::upload() {
-  instanceMatrix.upload(matrices_.data(), uint32_t(matrices_.size() * sizeof(glm::mat4)));
-  instanceColor.upload(colors_.data(), uint32_t(colors_.size() * sizeof(glm::vec3)));
+void InstancedMesh::upload(std::span<const glm::mat4> matrices, std::span<const glm::vec3> colors) {
+  count = uint32_t(matrices.size());
+  instanceMatrix.upload(matrices.data(), uint32_t(matrices.size_bytes()));
+  instanceColor.upload(colors.data(), uint32_t(colors.size_bytes()));
 }
 
 }  // namespace fnero::gfx

@@ -1,5 +1,5 @@
 #pragma once
-// C++ only (final review): where the game looks for the ROM, and the inbox that carries a file
+// Where the game looks for the ROM, and the inbox that carries a file
 // dialog's answer back to the main thread. Pure logic, no window, so the doctests drive it.
 #include <memory>
 #include <mutex>
@@ -14,7 +14,6 @@ inline constexpr const char* BUNDLED_ROM = "rom/F-Zero (Europe).sfc";
 
 struct RomCandidate {
   std::string path;
-  std::string label;  // menu badge: the file name, or "EUROPE PAL" for the bundled ROM
   bool explicitChoice;  // named by the user: a missing file is an error, not a reason to look further
 };
 
@@ -23,7 +22,7 @@ struct RomCandidate {
  * `rom/F-Zero (Europe).sfc` in the current directory, then the same next to the executable
  * (`basePath`, SDL_GetBasePath(), with its trailing separator), then the build-time default
  * (FNERO_DEFAULT_ROM). The caller loads the first one that exists (an explicit choice is loaded
- * or reported even when missing) and shows the drop-file overlay when none does.
+ * or reported even when missing) and shows the drop-file overlay when none exists.
  */
 std::vector<RomCandidate> romCandidates(const std::string& cliPath, const char* env, const std::string& basePath,
                                         const std::string& buildDefault);

@@ -1,12 +1,11 @@
-// Port of scripts/exportMachines.ts: fnero_export_vox [--fine] [rom] [outdir]
-// --fine exports the render-only double-resolution hulls (Task 12) instead of the collision ones.
+// Writes every machine as a MagicaVoxel model: fnero_export_vox [--fine] [rom] [outdir]
+// --fine exports the render-only double-resolution hulls instead of the collision ones.
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -26,10 +25,7 @@ int main(int argc, char** argv) {
   const std::string file = args.size() > 0 ? args[0] : FNERO_DEFAULT_ROM;
   const std::filesystem::path out = args.size() > 1 ? args[1] : "exports/vox";
   try {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) throw std::runtime_error("cannot read " + file);
-    const std::vector<uint8_t> bytes(std::istreambuf_iterator<char>(in), {});
-    const FZeroRomData rom = parseFZeroRom(bytes);
+    const FZeroRomData rom = parseFZeroRom(readRomFile(file));
     std::filesystem::create_directories(out);
     for (const auto& machine : rom.machines) {
       std::string name = machine.name;

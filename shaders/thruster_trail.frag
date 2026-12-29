@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// TRAIL_FRAG of src/render/thrusters.ts.
+// The ribbon behind a jet.
 #include "thrusters.glsl"
 
 layout(location = 0) in vec3 vST;

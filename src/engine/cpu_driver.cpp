@@ -433,8 +433,6 @@ void CpuDriver::progress(RacerState& r, std::vector<RaceEvent>& events) {
   const Target& a = targets[(targetIndex + n - 1) % n];
   const Target& b = targets[targetIndex];
   const int32_t dx = b.x - a.x, dy = b.y - a.y;
-  const int64_t lengthSq = int64_t(dx) * dx + int64_t(dy) * dy;  // exact, as the TS double is
-  const double t = ((r.x - a.x) * dx + (r.y - a.y) * dy) / double(lengthSq ? lengthSq : 1);
   r.trackTangentAngle = vectorToFZeroAngle(dx, dy);
   r.checkpointIndex = (targetIndex + n - 1) % n;
   if (targetIndex == n / 2) r.lastPassedHalfway = true;
@@ -445,11 +443,9 @@ void CpuDriver::progress(RacerState& r, std::vector<RaceEvent>& events) {
     r.lap++;
     if (r.lap > 5) {
       r.finished = true;
-      events.push_back(RaceEvent{RaceEventType::race_finish, r.x, r.y, r.z, r.id, {}, {}, {}});
+      events.push_back(RaceEvent{RaceEventType::race_finish, r.x, r.y, r.z, r.id});
     }
   }
-  const bool beforeLine = r.lap == 1 && !r.lastPassedHalfway && targetIndex > n * 0.85;
-  r.progressScore = (r.lap - 1) * n + targetIndex - (beforeLine ? n : 0) + std::max(0.0, std::min(1.0, t));
 }
 
 }  // namespace fnero

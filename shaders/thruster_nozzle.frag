@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// NOZZLE_FRAG of src/render/thrusters.ts.
+// The glowing tube behind the exit plane.
 #include "thrusters.glsl"
 
 layout(location = 0) in vec3 vPos;

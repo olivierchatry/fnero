@@ -34,33 +34,11 @@ double random01(std::mt19937_64& rng) { return double(rng() >> 11) * 0x1.0p-53; 
 
 }  // namespace
 
-const char* cameraModeLabel(CameraMode mode) {
-  switch (mode) {
-    case CameraMode::chase: return "CHASE";
-    case CameraMode::classic: return "CLASSIC";
-    case CameraMode::cockpit: return "COCKPIT";
-  }
-  return "";
-}
-
 FZeroVoxelScene::FZeroVoxelScene(gfx::Device& dev, uint32_t width, uint32_t height)
     : camera(64, float(width) / float(std::max<uint32_t>(1, height)), 0.5f, 2600),
       dev_(dev),
       renderer_(dev),
-      shadow_(dev,
-              [] {
-                gfx::DirectionalLightShadow s;
-                s.mapSize = 1024;
-                s.cameraNear = 10;
-                s.cameraFar = 420;
-                const float d = 115;
-                s.left = -d;
-                s.right = d;
-                s.top = d;
-                s.bottom = -d;
-                s.bias = -0.0005f;
-                return s;
-              }()),
+      shadow_(dev, {.mapSize = 1024, .cameraNear = 10, .cameraFar = 420, .left = -115, .right = 115, .top = 115, .bottom = -115, .bias = -0.0005f}),
       fog_(dev),
       particleMesh_(dev),
       postFx_(dev, camera, dev.swapchainFormat),
@@ -77,8 +55,6 @@ FZeroVoxelScene::FZeroVoxelScene(gfx::Device& dev, uint32_t width, uint32_t heig
   postFx_.setSize(output_.width(), output_.height());
 }
 
-FZeroVoxelScene::~FZeroVoxelScene() { clearSceneObjects(); }
-
 void FZeroVoxelScene::resize(uint32_t width, uint32_t height) {
   width = std::max<uint32_t>(1, width);
   height = std::max<uint32_t>(1, height);
@@ -94,21 +70,32 @@ CameraMode FZeroVoxelScene::cycleCameraMode() {
 }
 
 void FZeroVoxelScene::loadRaceSession(RaceSession& session) {
-  clearSceneObjects();
+  if (session.track == builtFor_) {  // a retry, or the race on the course behind the menu: nothing to rebuild
+    std::fill(currentTrackMesh_->mineVisible.begin(), currentTrackMesh_->mineVisible.end(), true);
+    currentTrackMesh_->startGate.phase = -1;
+  } else {
+    // GPU resources may still be referenced by an in-flight frame: SDL_GPU defers the release.
+    trackRenderer_.reset();
+    currentTrackMesh_ = std::make_unique<BuiltVoxelTrack>(buildVoxelTrack(*session.track));
+    trackRenderer_ = std::make_unique<VoxelTrackRenderer>(dev_, *currentTrackMesh_);
+    currentEnv_ = buildVenueEnvironment(dev_, *session.track);
+    builtFor_ = session.track;
+  }
+  racerRigs_.clear();
+  railRub_ = rivalRub_ = {};
   poses_ = std::make_unique<RacePoses>(session.racers);
   lastParticleFrame_ = -1;
-
-  // 1. Build 3D Voxel Track directly from ROM data
-  currentTrackMesh_ = std::make_unique<BuiltVoxelTrack>(buildVoxelTrack(*session.track));
-  trackRenderer_ = std::make_unique<VoxelTrackRenderer>(dev_, *currentTrackMesh_);
-
-  // 2. Build 3D Voxel Venue Skyline / Ocean / Desert / Canyon / Lava
-  currentEnv_ = buildVenueEnvironment(dev_, *session.track);
   racerRigs_.resize(session.racers.size());
 
   const Hull& hull = machineHull(*session.rom, session.player->paletteIndex);
-  wreck_ = std::make_unique<Wreck>(breakHull(hull, ROM_MACHINE_WIDTH / hull.grid.width));
-  wreckRenderer_ = WreckRenderer(dev_, wreck_->parts());
+  if (&hull != wreckOf_) {
+    WreckParts parts = breakHull(hull, ROM_MACHINE_WIDTH / hull.grid.width);
+    wreckRenderer_ = WreckRenderer(dev_, parts);
+    for (WreckPiece& piece : parts.pieces) piece.geometry = {};  // the GPU has them now
+    wreck_ = std::make_unique<Wreck>(std::move(parts));
+    wreckOf_ = &hull;
+  }
+  wreck_->clear();
 
   const VenueEnvironment& env = *currentEnv_;
   // scene.background = env.skyColor (the scene pass clear); scene.fog = null (PostFx does fog).
@@ -119,7 +106,7 @@ void FZeroVoxelScene::loadRaceSession(RaceSession& session) {
   const double el = env.atmosphere.sunElevation;
   sunDir_ = glm::vec3(glm::dvec3(SUN_AZIMUTH.x * std::cos(el), std::sin(el), SUN_AZIMUTH.y * std::cos(el)));
   postFx_.setAtmosphere(env.atmosphere, env.sunColor);
-  // buildEnvScene(env, sunDir) through PMREM (sigma 0) -> scene.environment.
+  // buildEnvScene(env, sunDir) through PMREM -> scene.environment.
   const bool urbanGlow = env.style == VenueStyle::city || env.style == VenueStyle::port || env.style == VenueStyle::silence;
   const SkyUniforms sky{glm::vec4(env.atmosphere.skyTop, 0), glm::vec4(env.atmosphere.skyHorizon, 0),
                         glm::vec4(env.groundColor, 0), glm::vec4(env.sunColor * (30 * env.atmosphere.sunIntensity), 0),
@@ -172,8 +159,8 @@ void FZeroVoxelScene::processEvents(const RaceSession& session, const std::vecto
         blasts_.push_back({glm::vec3(glm::dvec3(wx, wy + 0.4, wz)), 2.5f, 90, 2});
         if (isPlayer) camShake_ = std::max(camShake_, 2.2);
         if (ev.tileKey && currentTrackMesh_) {
-          const auto it = currentTrackMesh_->mineObjects.find(*ev.tileKey);
-          if (it != currentTrackMesh_->mineObjects.end()) currentTrackMesh_->mineVisible[size_t(it->second)] = false;
+          const auto mine = currentTrackMesh_->mineObjects.find(*ev.tileKey);
+          if (mine != currentTrackMesh_->mineObjects.end()) currentTrackMesh_->mineVisible[size_t(mine->second)] = false;
         }
         break;
       }
@@ -295,13 +282,9 @@ void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEv
     if (!slot.rig || slot.rig->model != model) {
       slot.rig = buildVoxelHovercraft(*session.rom, r.paletteIndex, r.aiIsExplosiveBumper, ROM_MACHINE_WIDTH);
       slot.rig->model = model;
-      // three r188 WebGLRenderer.setProgram: a MeshStandardMaterial without its own envMap takes
-      // envMapIntensity = scene.environmentIntensity (1) from scene.environment, overriding the 1.25.
-      slot.rig->hullMat.envMapIntensity = 1.0f;
-      slot.serial = ++rigSerial_;
     }
     VoxelHovercraftRig& rig = *slot.rig;
-    rig.pinFine = r.isPlayer;  // Task 12: the player's own machine never drops to the coarse hull
+    rig.pinFine = r.isPlayer;  // The player's own machine never drops to the coarse hull
     rig.ghost = r.isGhost;
     rig.shadowMat.opacity = r.isGhost ? 0.25f : 0.6f;
 
@@ -329,7 +312,7 @@ void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEv
     const bool isSuperBoost = r.boostTimer > 0 || r.dashBoostActive;
     // Revving on the grid lights the player's reactor before the race moves anything.
     const bool grid = !session.raceStarted && r.isPlayer;
-    // C++ only (gemini final review, finding 4; the TS has the same bug): only the player's physics
+    // Only the player's physics
     // writes throttleHeld, so the CPU machines read their driver's throttle instead, or they keep
     // the idle pilot flame at full race speed.
     const auto driver = r.isPlayer ? session.drivers.end() : session.drivers.find(r.id);
@@ -416,12 +399,10 @@ void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEv
   lights_.spots.clear();
   if (currentEnv_)
     for (const NearFlood& n : nearestFloods(currentEnv_->floodlights, pwx, pwz)) {
-      gfx::SpotLight spot;  // new THREE.SpotLight(0xfff1dc, 0, 0, 0.5, 0.55, 2)
+      gfx::SpotLight spot;
       spot.color = gfx::hexColor(0xfff1dc);
-      spot.distance = 0;
       spot.angle = 0.5f;
       spot.penumbra = 0.55f;
-      spot.decay = 2;
       spot.position = n.light->head;
       spot.target = n.light->target;
       spot.intensity = currentEnv_->floodIntensity * n.fade;
@@ -541,42 +522,40 @@ void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEv
       l.cosOuter = FLOOD_CONE_COS;
     }
 
-  render(std::vector<VolumeLight>(volumeLights_.begin(), volumeLights_.begin() + lightCount), boosting);
+  render(std::span(volumeLights_).first(size_t(lightCount)), boosting);
 }
 
-void FZeroVoxelScene::render(const std::vector<VolumeLight>& volumeLights, bool boosting) {
+void FZeroVoxelScene::render(std::span<const VolumeLight> volumeLights, bool boosting) {
   // The rest of three's renderer.render(scene) + postFx.render().
   particleMesh_.upload(particles_);
-  const bool wrecked = wreck_ && wreck_->active();
+  const bool wrecked = wreck_->active();
   if (wrecked) wreckRenderer_.upload(*wreck_, camera.position);
   camera.updateMatrixWorld();
 
-  // Rigs in creation order (three's object ids break depth ties in the transparent sort).
-  std::vector<const RigSlot*> slots;
-  for (const RigSlot& slot : racerRigs_)
-    if (slot.rig) slots.push_back(&slot);
-  std::sort(slots.begin(), slots.end(), [](const RigSlot* a, const RigSlot* b) { return a->serial < b->serial; });
   std::vector<const VoxelHovercraftRig*> rigs;
-  for (const RigSlot* slot : slots) rigs.push_back(slot->rig.get());
-  // Task 12: far machines draw their original-resolution hull, in both passes below.
-  for (const RigSlot* slot : slots) MachineRenderer::selectDetail(*slot->rig, camera, postFx_.sceneTarget().height());
+  for (const RigSlot& slot : racerRigs_) {
+    if (!slot.rig) continue;
+    rigs.push_back(slot.rig.get());
+    // Far machines draw their original-resolution hull, in both passes below.
+    MachineRenderer::selectDetail(*slot.rig, camera, postFx_.sceneTarget().height());
+  }
 
   // Sun shadow map (PCFShadowMap): track, venue casters, machine hulls.
   shadow_.update(*lights_.directional);
   {
-    gfx::Pass pass(dev_, shadow_.target, {std::nullopt, 1.0f});
+    gfx::Pass pass(dev_, shadow_.target);
     pass.setCamera(shadow_.camera);
     if (trackRenderer_) trackRenderer_->drawShadowCasters(pass, shadow_.target, renderer_);
     if (currentEnv_) currentEnv_->drawShadowCasters(pass, shadow_.target, renderer_);
     for (const VoxelHovercraftRig* rig : rigs) machines_.drawShadowCaster(pass, shadow_.target, renderer_, *rig);
-    if (wreck_ && wreck_->active()) wreckRenderer_.drawShadowCasters(pass, shadow_.target, renderer_);
+    if (wrecked) wreckRenderer_.drawShadowCasters(pass, shadow_.target, renderer_);
   }
 
   // RenderPass of the composer: the HDR scene with its sampleable depth.
   {
     gfx::RenderTarget& hdr = postFx_.sceneTarget();
     const glm::vec3 sky = currentEnv_ ? currentEnv_->skyColor : glm::vec3(0.0f);
-    gfx::Pass pass(dev_, hdr, {glm::vec4(sky, 1.0f), 1.0f});
+    gfx::Pass pass(dev_, hdr, SDL_GPU_LOADOP_CLEAR, glm::vec4(sky, 1.0f));
     pass.setCamera(camera);
     renderer_.setLights(pass, lights_, &envMap_, &shadow_);
     // Opaque list: track, venue, hulls, particles (MeshBasicMaterial, opaque).
@@ -584,7 +563,7 @@ void FZeroVoxelScene::render(const std::vector<VolumeLight>& volumeLights, bool 
     if (currentEnv_) currentEnv_->drawOpaque(pass, hdr, renderer_, camera);
     for (const VoxelHovercraftRig* rig : rigs) machines_.drawOpaque(pass, hdr, renderer_, *rig);
     particleMesh_.draw(pass, hdr, renderer_);
-    if (wreck_ && wreck_->active()) wreckRenderer_.drawOpaque(pass, hdr, renderer_);
+    if (wrecked) wreckRenderer_.drawOpaque(pass, hdr, renderer_);
     // One transparent list: venue sky voxels / pools / beams and every rig's contact shadow and
     // thruster layers, sorted by renderOrder, depth and creation order like three.
     VenueEnvironment* env = currentEnv_.get();
@@ -598,8 +577,7 @@ void FZeroVoxelScene::render(const std::vector<VolumeLight>& volumeLights, bool 
   // The blast kicks the lens, then the colour drains out of the world: less over the void, and not while
   // the flash of the keel that hits the bottom gives it back.
   const double age = wrecked ? wreck_->age() : 0;
-  double loss = std::clamp((age - 1.0) / 2.2, 0.0, 1.0);
-  loss *= loss * (3 - 2 * loss);
+  double loss = glm::smoothstep(1.0, 3.2, age);
   if (wrecked) loss *= (1 - 0.3 * std::clamp(-wreck_->heart().y / 12, 0.0, 1.0)) * (1 - std::min(1.0, wreck_->light().r / 400.0));
   const FrameFx fx{sunDir_, boosting || (wrecked && age < 0.12) ? 1.0 : 0.0, elapsedSec_, &fog_, volumeLights,
                    currentEnv_ ? currentEnv_->skullBeam(camera.position) : HorizonBeam{}, loss};
@@ -670,7 +648,7 @@ void FZeroVoxelScene::updateCamera(const RacePose& player, bool isSuperBoost, do
 
   if (wreck_->active()) {
     // The last look: slowly closer, lower and around the keel, or over the edge after the pieces that fall.
-    const auto ease = [&](double end) { const double t = std::min(1.0, wreck_->age() / end); return t * t * (3 - 2 * t); };
+    const auto ease = [&](double end) { return glm::smoothstep(0.0, end, wreck_->age()); };
     const glm::dvec3 heart = wreck_->heart();
     const double fell = std::clamp(-heart.y / 6, 0.0, 1.0), slow = ease(4.5), turn = camYaw_ + slow * 0.55 * (1 - fell);
     const double dist = glm::mix(13.3 - 3.6 * slow, 9.0, fell), height = glm::mix(6.85 - 2.9 * slow, 7.5, fell);
@@ -689,12 +667,11 @@ void FZeroVoxelScene::updateCamera(const RacePose& player, bool isSuperBoost, do
     // which it reaches exactly when the intro ends.
     introLeft_ = std::max(0.0, introLeft_ - dtSec);
     const double t = 1 - introLeft_ / introTotal_;
-    const double e = t * t * (3 - 2 * t);
+    const double e = glm::smoothstep(0.0, 1.0, t);
     const glm::dvec3 car{pwx, pwy, pwz}, off = desiredPos - car;
     const double endR = std::hypot(off.x, off.z), endA = std::atan2(off.x, off.z);
     // The turns end at 70 %: the last stretch drops straight in from behind, clear of the start gantry.
-    const double ta = std::min(1.0, t / 0.7), ea = ta * ta * (3 - 2 * ta);
-    const double angle = endA + (1 - ea) * 3 * PI;
+    const double angle = endA + (1 - glm::smoothstep(0.0, 0.7, t)) * 3 * PI;
     const double radius = endR * e + 6 * (1 - e);
     const double height = off.y + (1 - e) * (1 - e) * 150;
     camPos_ = car + glm::dvec3(std::sin(angle) * radius, height, std::cos(angle) * radius);
@@ -726,18 +703,6 @@ void FZeroVoxelScene::updateCamera(const RacePose& player, bool isSuperBoost, do
     camera.quaternion = camera.quaternion * glm::angleAxis(float(roll), glm::vec3(0, 0, 1));  // rotateZ
   }
   camera.updateMatrixWorld();
-}
-
-void FZeroVoxelScene::clearSceneObjects() {
-  // GPU resources may still be referenced by an in-flight frame: SDL_GPU defers the release.
-  trackRenderer_.reset();
-  currentTrackMesh_.reset();
-  currentEnv_.reset();
-  racerRigs_.clear();
-  poses_.reset();
-  railRub_ = rivalRub_ = {};
-  wreck_.reset();
-  wreckRenderer_ = {};
 }
 
 }  // namespace fnero

@@ -1,5 +1,5 @@
-// JS-exact trig (rom/js_math.cpp) against values produced by Node, and the hull-contact golden
-// from the final review (codex finding 6) where libm sin made the C++ simulation diverge.
+// JS-exact trig (rom/js_math.cpp) against values produced by Node, and a hull contact where the
+// sin of the platform would make the simulation diverge.
 #include <doctest/doctest.h>
 
 #include <bit>
@@ -72,16 +72,16 @@ TEST_CASE("jsSin, jsCos and jsAtan2 keep the ECMAScript special cases") {
   CHECK(jsAtan2(1.0, 0.0) == std::numbers::pi / 2);
   CHECK(jsAtan2(inf, inf) == std::numbers::pi / 4);
   CHECK(std::isnan(jsAtan2(std::nan(""), 1.0)));
-  // Codex finding 6: Apple's libm sin differs from V8 in the last ulp here.
+  // Apple's libm sin differs from V8 in the last ulp here.
   CHECK(bits(jsSin(5.660261275565692)) == bits(-0.5834124795710705));
 }
 
-// Codex finding 6 (final review): Mute City I, Blue Falcon, Practice, Standard, 50 Hz with the
+// Mute City I, Blue Falcon, Practice, Standard, 50 Hz with the
 // rival. The Falcon stays at (2160, 377), the Fox goes to (2169, 387) and only the player's
-// heading changes, to 44279. Expected values produced once by the original TS engine (since removed):
+// heading changes, to 44279. Expected values produced once by the engine in JavaScript:
 // createRaceSession(rom, 0, 0, 'practice', 'standard', 50, true), the positions and heading above,
 // then resolveCarCollisionsForTest, with the doubles printed as hex. With std::sin the C++ result was 371.07495846528491 / 392.92504153471509.
-TEST_CASE("hull contact at heading 44279 matches the TS engine bit for bit") {
+TEST_CASE("hull contact at heading 44279 matches the golden run bit for bit") {
   RaceSession s = createRaceSession(rom(), 0, 0, GameMode::practice, Difficulty::standard, 50, true);
   RacerState& p = s.racers[0];
   RacerState& rival = s.racers[1];

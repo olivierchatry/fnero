@@ -7,7 +7,6 @@ namespace fnero {
 std::vector<SpriteFrame> decodeMachineSprites(std::span<const uint8_t> rom, int machine) {
   // The 13 full-size entries at $02:FDCB occupy $8000..$A3FF in banks $08..$0B.
   // Each half-frame is $180 bytes. All four machines use the same layout.
-  // C++ only (ROM hardening): the 13 frames span $8000..$A3FF of the machine's bank.
   if (machine < 0 || machine > 3 || rom.size() < static_cast<size_t>(8 + machine) * 0x8000 + 0x2400)
     throw std::runtime_error("decodeMachineSprites: ROM too small or invalid machine");
   int base = (8 + machine) * 0x8000;

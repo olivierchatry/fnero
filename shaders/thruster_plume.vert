@@ -1,6 +1,5 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// PLUME_VERT of src/render/thrusters.ts.
 // The flame is a raymarched volume rather than a shell, so it keeps its body when the chase camera
 // looks almost straight down its axis.
 #define THRUSTER_VERTEX

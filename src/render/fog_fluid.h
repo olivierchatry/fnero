@@ -1,6 +1,6 @@
 #pragma once
-// The air around the player as a GPU fluid ("stable fluids", Stam). Began as src/render/fogFluid.ts, a
-// flat 256x256 sheet; here it is a 3D box, so that the fog can roll up behind the wings, spill over the
+// The air around the player as a GPU fluid ("stable fluids", Stam), in a
+// 3D box, so that the fog can roll up behind the wings, spill over the
 // ships and flow around buildings. Passes: shaders/fog_*.comp. Drawn by shaders/volume_march.frag.
 //
 // Contract:

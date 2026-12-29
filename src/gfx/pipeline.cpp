@@ -9,14 +9,14 @@
 #include <vector>
 
 #include "gfx/device.h"
+#include "shaders/fullscreen_vert.h"
 
 namespace fnero::gfx {
 
 namespace {
 
 struct Reflection {
-  uint32_t uniformBuffers = 0, samplers = 0;
-  uint32_t roStorageTextures = 0, rwStorageTextures = 0, roStorageBuffers = 0, rwStorageBuffers = 0;
+  uint32_t uniformBuffers = 0, samplers = 0, storageTextures = 0;  // storage textures: read-write, compute only
   uint32_t threads[3] = {1, 1, 1};
 };
 
@@ -32,7 +32,7 @@ Reflection reflect(const char* msl) {
   std::string_view sig = src.substr(begin, src.find('\n', begin) - begin);
   size_t segStart = 0;
   for (size_t at = sig.find("[["); at != std::string_view::npos; at = sig.find("[[", at + 2)) {
-    std::string_view seg = sig.substr(segStart, at - segStart);
+    const std::string_view seg = sig.substr(segStart, at - segStart);
     std::string_view attr = sig.substr(at + 2);
     segStart = sig.find("]]", at) + 2;
     uint32_t index = 0;
@@ -42,12 +42,9 @@ Reflection reflect(const char* msl) {
       return true;
     };
     if (parse("buffer(")) {
-      if (seg.find("constant ") != std::string_view::npos) r.uniformBuffers = std::max(r.uniformBuffers, index + 1);
-      else if (seg.find("const device") != std::string_view::npos) r.roStorageBuffers++;
-      else if (seg.find("device ") != std::string_view::npos) r.rwStorageBuffers++;
+      r.uniformBuffers = std::max(r.uniformBuffers, index + 1);
     } else if (parse("texture(")) {
-      if (seg.find("access::read>") != std::string_view::npos) r.roStorageTextures++;
-      else if (seg.find("access::") != std::string_view::npos) r.rwStorageTextures++;
+      if (seg.find("access::") != std::string_view::npos) r.storageTextures++;
     } else if (parse("sampler(")) {
       r.samplers = std::max(r.samplers, index + 1);
     }
@@ -58,14 +55,8 @@ Reflection reflect(const char* msl) {
   return r;
 }
 
-SDL_GPUShader* makeShader(Device& dev, SDL_GPUShaderStage stage, ShaderSource src) {
-  const Reflection r = reflect(src.msl);
-  SDL_GPUShaderCreateInfo info{};
-  info.stage = stage;
-  info.num_samplers = r.samplers;
-  info.num_storage_textures = r.roStorageTextures + r.rwStorageTextures;
-  info.num_storage_buffers = r.roStorageBuffers + r.rwStorageBuffers;
-  info.num_uniform_buffers = r.uniformBuffers;
+template <class Info>
+void setCode(Info& info, const Device& dev, ShaderSource src) {
 #ifdef __EMSCRIPTEN__
   if (dev.wgsl) {
     info.format = SDL_GPU_SHADERFORMAT_WGSL;
@@ -85,6 +76,15 @@ SDL_GPUShader* makeShader(Device& dev, SDL_GPUShaderStage stage, ShaderSource sr
     info.code_size = src.spvSize;
     info.entrypoint = "main";
   }
+}
+
+SDL_GPUShader* makeShader(Device& dev, SDL_GPUShaderStage stage, ShaderSource src) {
+  const Reflection r = reflect(src.msl);
+  SDL_GPUShaderCreateInfo info{};
+  info.stage = stage;
+  info.num_samplers = r.samplers;
+  info.num_uniform_buffers = r.uniformBuffers;
+  setCode(info, dev, src);
   SDL_GPUShader* shader = SDL_CreateGPUShader(dev.gpu, &info);
   if (!shader) SDL_Log("gfx: shader create failed: %s", SDL_GetError());
   return shader;
@@ -104,8 +104,21 @@ void addAttributes(std::vector<SDL_GPUVertexAttribute>& out, uint32_t slot,
 PipelineDesc& PipelineDesc::target(const RenderTarget& rt) {
   colorFormat = rt.desc().color;
   depthFormat = rt.desc().depth ? kDepthFormat : SDL_GPU_TEXTUREFORMAT_INVALID;
-  samples = rt.desc().samples;
   return *this;
+}
+
+PipelineDesc fullscreenPipeline(ShaderSource frag, SDL_GPUTextureFormat color, Blending blending) {
+  PipelineDesc d;
+  d.vert = FNERO_SHADER(fullscreen_vert);
+  d.frag = frag;
+  d.vertexInput = VertexInput::none;
+  d.depthTest = d.depthWrite = false;
+  d.side = Side::double_side;  // the fullscreen triangle winds clockwise
+  d.colorFormat = color;
+  d.depthFormat = SDL_GPU_TEXTUREFORMAT_INVALID;
+  d.blending = blending;
+  d.premultipliedAlpha = true;
+  return d;
 }
 
 Pipeline::Pipeline(Device& dev, const PipelineDesc& d) {
@@ -165,7 +178,7 @@ Pipeline::Pipeline(Device& dev, const PipelineDesc& d) {
   info.vertex_input_state.num_vertex_buffers = uint32_t(buffers.size());
   info.vertex_input_state.vertex_attributes = attrs.data();
   info.vertex_input_state.num_vertex_attributes = uint32_t(attrs.size());
-  info.primitive_type = d.primitive;
+  info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
   info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
   info.rasterizer_state.cull_mode = d.side == Side::front  ? SDL_GPU_CULLMODE_BACK
                                     : d.side == Side::back ? SDL_GPU_CULLMODE_FRONT
@@ -176,7 +189,6 @@ Pipeline::Pipeline(Device& dev, const PipelineDesc& d) {
     info.rasterizer_state.depth_bias_constant_factor = d.polygonOffsetUnits;
     info.rasterizer_state.depth_bias_slope_factor = d.polygonOffsetFactor;
   }
-  info.multisample_state.sample_count = d.samples;
   if (d.depthFormat != SDL_GPU_TEXTUREFORMAT_INVALID) {
     info.depth_stencil_state.enable_depth_test = d.depthTest;
     info.depth_stencil_state.enable_depth_write = d.depthWrite;
@@ -197,30 +209,9 @@ Pipeline::Pipeline(Device& dev, const PipelineDesc& d) {
 ComputePipeline::ComputePipeline(Device& dev, ShaderSource src) {
   const Reflection r = reflect(src.msl);
   SDL_GPUComputePipelineCreateInfo info{};
-#ifdef __EMSCRIPTEN__
-  if (dev.wgsl) {
-    info.format = SDL_GPU_SHADERFORMAT_WGSL;
-    info.code = reinterpret_cast<const Uint8*>(src.wgsl);
-    info.code_size = std::strlen(src.wgsl);
-    info.entrypoint = "main";
-  } else
-#endif
-  if (dev.msl) {
-    info.format = SDL_GPU_SHADERFORMAT_MSL;
-    info.code = reinterpret_cast<const Uint8*>(src.msl);
-    info.code_size = std::strlen(src.msl);
-    info.entrypoint = "main0";
-  } else {
-    info.format = SDL_GPU_SHADERFORMAT_SPIRV;
-    info.code = src.spv;
-    info.code_size = src.spvSize;
-    info.entrypoint = "main";
-  }
+  setCode(info, dev, src);
   info.num_samplers = r.samplers;
-  info.num_readonly_storage_textures = r.roStorageTextures;
-  info.num_readonly_storage_buffers = r.roStorageBuffers;
-  info.num_readwrite_storage_textures = r.rwStorageTextures;
-  info.num_readwrite_storage_buffers = r.rwStorageBuffers;
+  info.num_readwrite_storage_textures = r.storageTextures;
   info.num_uniform_buffers = r.uniformBuffers;
   info.threadcount_x = threadsX = r.threads[0];
   info.threadcount_y = threadsY = r.threads[1];

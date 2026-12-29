@@ -21,14 +21,13 @@ FRAG_UBO(1) MaterialBlock {
   vec4 diffuse;        // rgb = color, a = opacity
   vec4 emissive;       // rgb = emissive * emissiveIntensity
   vec4 pbr;            // roughness, metalness, clearcoat, clearcoatRoughness
-  vec4 flags;          // envMapIntensity, useMap (2: deck lookup), useEmissiveMap, transparent
-  vec4 flags2;         // side (0 front, 1 back, 2 double), receiveShadow, facetSize (voxel hulls)
+  vec4 flags;          // receiveShadow, useMap (2: deck lookup), useEmissiveMap, transparent
+  vec4 facetSize;      // x: voxel size of a hull, 0 for anything else
 };
 
 // Mirrors gfx::LightUniforms
-struct PointLight { vec4 position; vec4 color; };               // position.w = distance, color.w = decay
-struct SpotLight { vec4 position; vec4 direction; vec4 color; }; // position.w = distance, direction.w = decay,
-                                                                 // color.w unused; cone in spotCone
+struct PointLight { vec4 position; vec4 color; };
+struct SpotLight { vec4 position; vec4 direction; vec4 color; };  // w: cosines of the cone, then of its full light
 FRAG_UBO(2) LightBlock {
   vec4 hemiSkyColor;      // rgb = color * intensity
   vec4 hemiGroundColor;   // rgb = groundColor * intensity
@@ -36,11 +35,10 @@ FRAG_UBO(2) LightBlock {
   vec4 dirColor;          // rgb = color * intensity
   vec4 dirDirection;      // xyz toward the light
   mat4 shadowMatrix;      // world -> shadow uv (top-left origin) + depth
-  vec4 shadowParams;      // bias, radius, mapSize, enabled
+  vec4 shadowParams;      // bias, texel size, enabled
   vec4 counts;            // numPoint, numSpot, hasEnvMap, envMapMaxLod
   PointLight pointLights[MAX_POINT_LIGHTS];
   SpotLight spotLights[MAX_SPOT_LIGHTS];
-  vec4 spotCone[MAX_SPOT_LIGHTS]; // coneCos, penumbraCos
 };
 
 FRAG_TEX(0) sampler2D map;
@@ -49,89 +47,51 @@ FRAG_TEX(2) samplerCube envMap;
 FRAG_TEX(3) sampler2D dfgLUT;
 FRAG_TEX(4) sampler2DShadow shadowMap;
 
-struct IncidentLight { vec3 color; vec3 direction; bool visible; };
-struct ReflectedLight { vec3 directDiffuse; vec3 directSpecular; vec3 indirectDiffuse; vec3 indirectSpecular; };
-struct PhysicalMaterial {
-  vec3 diffuseColor; vec3 diffuseContribution; vec3 specularColor; vec3 specularColorBlended;
-  float roughness; float metalness; float specularF90; vec2 dfg; vec3 multiScatteringCompensation;
-  float clearcoat; float clearcoatRoughness; vec3 clearcoatF0; float clearcoatF90;
+struct Surface {
+  vec3 normal, viewDir;
+  vec3 diffuse;       // base colour of the non-metal part
+  vec3 specularF0;    // 0.04 for a dielectric, the base colour for a metal
+  float roughness;
+  vec2 dfg;
+  vec3 energyCompensation;
+  float clearcoatRoughness;
 };
+const float DIELECTRIC_F0 = 0.04;  // ior 1.5, also of the clear coat
 
-vec3 clearcoatSpecularDirect = vec3(0.0);
-vec3 clearcoatSpecularIndirect = vec3(0.0);
+vec3 diffuseLight = vec3(0.0), specularLight = vec3(0.0), clearcoatLight = vec3(0.0);
 
 // --- bsdfs ---
-vec3 F_Schlick(const in vec3 f0, const in float f90, const in float dotVH) {
+vec3 F_Schlick(vec3 f0, float dotVH) {
   float fresnel = exp2((-5.55473 * dotVH - 6.98316) * dotVH);
-  return f0 * (1.0 - fresnel) + (f90 * fresnel);
+  return f0 * (1.0 - fresnel) + fresnel;
 }
-vec3 BRDF_Lambert(const in vec3 diffuseColor) { return RECIPROCAL_PI * diffuseColor; }
-
-float V_GGX_SmithCorrelated(const in float alpha, const in float dotNL, const in float dotNV) {
+float V_GGX_SmithCorrelated(float alpha, float dotNL, float dotNV) {
   float a2 = pow2(alpha);
   float gv = dotNL * sqrt(a2 + (1.0 - a2) * pow2(dotNV));
   float gl = dotNV * sqrt(a2 + (1.0 - a2) * pow2(dotNL));
   return 0.5 / max(gv + gl, EPSILON);
 }
-float D_GGX(const in float alpha, const in float dotNH) {
+float D_GGX(float alpha, float dotNH) {
   float a2 = pow2(alpha);
   float denom = pow2(dotNH) * (a2 - 1.0) + 1.0;
   return RECIPROCAL_PI * a2 / pow2(denom);
 }
-vec3 BRDF_GGX_Clearcoat(const in vec3 lightDir, const in vec3 viewDir, const in vec3 normal, const in PhysicalMaterial material) {
-  vec3 f0 = material.clearcoatF0;
-  float f90 = material.clearcoatF90;
-  float roughness = max(material.clearcoatRoughness, 0.045);
-  float alpha = pow2(roughness);
-  vec3 halfDir = normalize(lightDir + viewDir);
-  float dotNL = saturate(dot(normal, lightDir));
-  float dotNV = saturate(dot(normal, viewDir));
-  float dotNH = saturate(dot(normal, halfDir));
-  float dotVH = saturate(dot(viewDir, halfDir));
-  vec3 F = F_Schlick(f0, f90, dotVH);
-  return F * (V_GGX_SmithCorrelated(alpha, dotNL, dotNV) * D_GGX(alpha, dotNH));
-}
-vec3 BRDF_GGX(const in vec3 lightDir, const in vec3 viewDir, const in vec3 normal, const in PhysicalMaterial material) {
-  vec3 f0 = material.specularColorBlended;
-  float f90 = material.specularF90;
-  float roughness = max(material.roughness, 0.045);
-  float alpha = pow2(roughness);
-  vec3 halfDir = normalize(lightDir + viewDir);
-  float dotNL = saturate(dot(normal, lightDir));
-  float dotNV = saturate(dot(normal, viewDir));
-  float dotNH = saturate(dot(normal, halfDir));
-  float dotVH = saturate(dot(viewDir, halfDir));
-  vec3 F = F_Schlick(f0, f90, dotVH);
-  return F * (V_GGX_SmithCorrelated(alpha, dotNL, dotNV) * D_GGX(alpha, dotNH));
-}
-vec3 EnvironmentBRDF(const in vec3 normal, const in vec3 viewDir, const in vec3 specularColor, const in float specularF90, const in float roughness) {
-  float dotNV = saturate(dot(normal, viewDir));
-  vec2 fab = textureLod(dfgLUT, vec2(roughness, dotNV), 0.0).rg;
-  return specularColor * fab.x + specularF90 * fab.y;
-}
-void computeMultiscattering(const in vec2 fab, const in vec3 specularColor, const in float specularF90, inout vec3 singleScatter, inout vec3 multiScatter) {
-  vec3 Fr = specularColor;
-  vec3 FssEss = Fr * fab.x + specularF90 * fab.y;
-  float Ess = fab.x + fab.y;
-  float Ems = 1.0 - Ess;
-  vec3 Favg = Fr + (1.0 - Fr) * 0.047619;
-  vec3 Fms = FssEss * Favg / (1.0 - Ems * Favg);
-  singleScatter += FssEss;
-  multiScatter += Fms * Ems;
+// three's computeMultiscattering for one F0
+void scatter(vec2 dfg, vec3 f0, out vec3 single, out vec3 multi) {
+  single = f0 * dfg.x + dfg.y;
+  float Ems = 1.0 - (dfg.x + dfg.y);
+  vec3 Favg = f0 + (1.0 - f0) * 0.047619;
+  multi = single * Favg / (1.0 - Ems * Favg) * Ems;
 }
 
 // --- lights_pars_begin ---
-float getDistanceAttenuation(const in float lightDistance, const in float cutoffDistance, const in float decayExponent) {
-  float distanceFalloff = 1.0 / max(pow(lightDistance, decayExponent), 0.01);
-  if (cutoffDistance > 0.0) distanceFalloff *= pow2(saturate(1.0 - pow4(lightDistance / cutoffDistance)));
-  return distanceFalloff;
-}
-vec3 getHemisphereLightIrradiance(const in vec3 normal) {
+float falloff(vec3 toLight) { return 1.0 / max(dot(toLight, toLight), 0.01); }
+vec3 getHemisphereLightIrradiance(vec3 normal) {
   float dotNL = dot(normal, hemiDirection.xyz);
   float hemiDiffuseWeight = 0.5 * dotNL + 0.5;
   return mix(hemiGroundColor.rgb, hemiSkyColor.rgb, hemiDiffuseWeight);
 }
-vec3 getHemisphereLightRadiance(const in vec3 radianceVec, const in float roughness) {
+vec3 getHemisphereLightRadiance(vec3 radianceVec, float roughness) {
   float alpha = pow2(roughness);
   float t = 2.0 * alpha / (1.0 + alpha);
   float dotRL = dot(radianceVec, hemiDirection.xyz);
@@ -142,31 +102,16 @@ vec3 getHemisphereLightRadiance(const in vec3 radianceVec, const in float roughn
   float hemiSpecularWeight = saturate(dotRL / max(upper + lower, 2e-4) + 0.5);
   return mix(hemiGroundColor.rgb, hemiSkyColor.rgb, hemiSpecularWeight) * RECIPROCAL_PI;
 }
-vec3 getIndirectLightRadiance(const in vec3 lookupVec, const in vec3 lookupNormal, const in float roughness) {
-  vec3 radianceVec = normalize(mix(lookupVec, lookupNormal, pow4(roughness)));
-  return getHemisphereLightRadiance(radianceVec, roughness);
-}
-
-// --- envmap_physical_pars (PMREM cube with Filament LOD mapping) ---
-float roughnessToMip(const in float roughness) {
-  float r = clamp(roughness, 0.0, 1.0);
-  return counts.w * r * (2.0 - r);
-}
-vec3 getIBLIrradiance(const in vec3 normal) {
-  if (counts.z < 0.5) return vec3(0.0);
-  return PI * textureLod(envMap, normal, counts.w).rgb * flags.x;
-}
-vec3 getIBLRadiance(const in vec3 viewDir, const in vec3 normal, const in float roughness) {
-  if (counts.z < 0.5) return vec3(0.0);
-  vec3 reflectVec = reflect(-viewDir, normal);
-  reflectVec = normalize(mix(reflectVec, normal, pow4(roughness)));
-  return textureLod(envMap, reflectVec, roughnessToMip(roughness)).rgb * flags.x;
+// What the sky and the venue send from the mirror direction, blurred by the roughness (PMREM cube with
+// Filament LOD mapping).
+vec3 indirectSpecular(vec3 reflected, vec3 normal, float roughness) {
+  vec3 dir = normalize(mix(reflected, normal, pow4(roughness)));
+  vec3 light = getHemisphereLightRadiance(dir, roughness);
+  if (counts.z > 0.5) light += textureLod(envMap, dir, counts.w * roughness * (2.0 - roughness)).rgb;
+  return light;
 }
 
 // --- shadowmap_pars_fragment (PCF: 5 Vogel-disk hardware-compare taps) ---
-float interleavedGradientNoise(vec2 position) {
-  return fract(52.9829189 * fract(dot(position, vec2(0.06711056, 0.00583715))));
-}
 vec2 vogelDiskSample(int sampleIndex, int samplesCount, float phi) {
   const float goldenAngle = 2.399963229728653;
   float r = sqrt((float(sampleIndex) + 0.5) / float(samplesCount));
@@ -179,7 +124,7 @@ float getShadow(vec4 shadowCoord) {
   shadowCoord.z += shadowParams.x;
   bool inFrustum = shadowCoord.x >= 0.0 && shadowCoord.x <= 1.0 && shadowCoord.y >= 0.0 && shadowCoord.y <= 1.0;
   if (inFrustum && shadowCoord.z <= 1.0) {
-    vec2 radius = vec2(shadowParams.y / shadowParams.z);
+    vec2 radius = vec2(shadowParams.y);
     float phi = interleavedGradientNoise(gl_FragCoord.xy) * PI2;
     shadow = (
       texture(shadowMap, vec3(shadowCoord.xy + vogelDiskSample(0, 5, phi) * radius, shadowCoord.z)) +
@@ -192,40 +137,24 @@ float getShadow(vec4 shadowCoord) {
   return shadow;
 }
 
-// --- lights_physical_pars_fragment: RE_Direct / RE_Indirect* ---
-void RE_Direct(const in IncidentLight directLight, const in vec3 geometryNormal, const in vec3 geometryViewDir,
-               const in vec3 geometryClearcoatNormal, const in PhysicalMaterial material, inout ReflectedLight reflectedLight) {
-  float dotNL = saturate(dot(geometryNormal, directLight.direction));
-  vec3 irradiance = dotNL * directLight.color;
-  float dotNLcc = saturate(dot(geometryClearcoatNormal, directLight.direction));
-  vec3 ccIrradiance = dotNLcc * directLight.color;
-  clearcoatSpecularDirect += ccIrradiance * BRDF_GGX_Clearcoat(directLight.direction, geometryViewDir, geometryClearcoatNormal, material);
-  vec3 specularBRDF = BRDF_GGX(directLight.direction, geometryViewDir, geometryNormal, material);
-  reflectedLight.directSpecular += irradiance * specularBRDF * material.multiScatteringCompensation;
-  vec3 halfDir = normalize(directLight.direction + geometryViewDir);
-  float dotVH = saturate(dot(geometryViewDir, halfDir));
-  vec3 F = F_Schlick(material.specularColor, material.specularF90, dotVH);
-  reflectedLight.directDiffuse += irradiance * BRDF_Lambert(material.diffuseContribution) * (1.0 - F);
-}
-void RE_IndirectDiffuse(const in vec3 irradiance, const in PhysicalMaterial material, inout ReflectedLight reflectedLight) {
-  vec3 singleScattering = vec3(0.0);
-  vec3 multiScattering = vec3(0.0);
-  computeMultiscattering(material.dfg, material.specularColor, material.specularF90, singleScattering, multiScattering);
-  reflectedLight.indirectDiffuse += irradiance * BRDF_Lambert(material.diffuseContribution) * (1.0 - singleScattering - multiScattering);
-}
-void RE_IndirectSpecular(const in vec3 radiance, const in vec3 clearcoatRadiance, const in vec3 geometryViewDir,
-                         const in vec3 geometryClearcoatNormal, const in PhysicalMaterial material, inout ReflectedLight reflectedLight) {
-  clearcoatSpecularIndirect += clearcoatRadiance * EnvironmentBRDF(geometryClearcoatNormal, geometryViewDir, material.clearcoatF0, material.clearcoatF90, material.clearcoatRoughness);
-  vec3 singleScatteringDielectric = vec3(0.0), multiScatteringDielectric = vec3(0.0);
-  vec3 singleScatteringMetallic = vec3(0.0), multiScatteringMetallic = vec3(0.0);
-  computeMultiscattering(material.dfg, material.specularColor, material.specularF90, singleScatteringDielectric, multiScatteringDielectric);
-  computeMultiscattering(material.dfg, material.diffuseColor, material.specularF90, singleScatteringMetallic, multiScatteringMetallic);
-  vec3 singleScattering = mix(singleScatteringDielectric, singleScatteringMetallic, material.metalness);
-  vec3 multiScattering = mix(multiScatteringDielectric, multiScatteringMetallic, material.metalness);
-  reflectedLight.indirectSpecular += radiance * (singleScattering + multiScattering);
+// three's RE_Direct
+void addLight(vec3 color, vec3 lightDir, Surface s) {
+  vec3 halfDir = normalize(lightDir + s.viewDir);
+  float dotNL = saturate(dot(s.normal, lightDir)), dotNV = saturate(dot(s.normal, s.viewDir));
+  float dotNH = saturate(dot(s.normal, halfDir)), dotVH = saturate(dot(s.viewDir, halfDir));
+  vec3 irradiance = dotNL * color;
+  float alpha = pow2(s.roughness);
+  specularLight += irradiance * F_Schlick(s.specularF0, dotVH) *
+                   (V_GGX_SmithCorrelated(alpha, dotNL, dotNV) * D_GGX(alpha, dotNH)) * s.energyCompensation;
+  vec3 dielectric = F_Schlick(vec3(DIELECTRIC_F0), dotVH);
+  diffuseLight += irradiance * (RECIPROCAL_PI * s.diffuse) * (1.0 - dielectric);
+  if (pbr.z > 0.0) {
+    alpha = pow2(s.clearcoatRoughness);
+    clearcoatLight += irradiance * dielectric * (V_GGX_SmithCorrelated(alpha, dotNL, dotNV) * D_GGX(alpha, dotNH));
+  }
 }
 
-// Task 12 deck lookup (StandardMaterial::deckTiles; flags.y = 2): vUv is the deck position in tiles
+// Deck lookup (StandardMaterial::deckTiles; flags.y = 2): vUv is the deck position in tiles
 // from the track bounds' top-left tile (x < 0: untextured, white). emissiveMap holds per tile the
 // average colour (rgb, mipmapped) and the tile's atlas block (a, mip 0). map is the atlas of the
 // distinct 8x8 tiles: 4 mips, each block self-contained, so it is sampled at an explicit LOD (no
@@ -251,8 +180,6 @@ vec3 deckColor() {
 
 void main() {
   vec4 diffuseColor = diffuse;
-  ReflectedLight reflectedLight = ReflectedLight(vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0));
-  vec3 totalEmissiveRadiance = emissive.rgb;
   if (flags.y > 1.5) diffuseColor.rgb *= deckColor();
   else if (flags.y > 0.5) diffuseColor *= texture(map, vUv);  // map_fragment (sRGB textures decode in hardware)
   // Voxel hull (StandardMaterial::facetSize): vNormal is smooth, vColor = paint * face shade, a = shade.
@@ -261,102 +188,69 @@ void main() {
   float facet = 1.0;
   vec3 facetNormal = vec3(0.0);
   vec4 vertexColor = vColor;
-  if (flags2.z > 0.0) {
+  if (facetSize.x > 0.0) {
     vec3 dx = dFdx(vWorldPosition), dy = dFdy(vWorldPosition);
     facetNormal = normalize(cross(dx, dy));
     facetNormal *= dot(facetNormal, vNormal) < 0.0 ? -1.0 : 1.0;
-    facet = smoothstep(3.0, 8.0, flags2.z / max(min(length(dx), length(dy)), 1e-6));
+    facet = smoothstep(3.0, 8.0, facetSize.x / max(min(length(dx), length(dy)), 1e-6));
     vec3 n = normalize(vNormal);
     float smoothShade = mix(0.88, n.y > 0.0 ? 1.0 : 0.65, n.y * n.y);  // hullGeometry's face shades
     vertexColor.rgb = mix(vColor.rgb / max(vColor.a, 0.01) * smoothShade, vColor.rgb, facet);
     vertexColor.a = 1.0;
   }
   diffuseColor *= vertexColor;                             // color_fragment (vertex and/or instance color)
-  float roughnessFactor = pbr.x;
-  float metalnessFactor = pbr.y;
+  float metalness = pbr.y;
 
-  // normal_fragment_begin
-  float faceDirection = gl_FrontFacing ? 1.0 : -1.0;
   vec3 normal = normalize(vNormal);
-  if (flags2.z > 0.0) normal = normalize(mix(normal, facetNormal, facet));
-  if (flags2.x > 1.5) normal *= faceDirection;   // DoubleSide
-  else if (flags2.x > 0.5) normal = -normal;      // BackSide (FLIP_SIDED)
-  vec3 nonPerturbedNormal = normal;
-  vec3 clearcoatNormal = nonPerturbedNormal;
-  if (flags.z > 0.5) totalEmissiveRadiance *= texture(emissiveMap, vUv).rgb;
+  if (facetSize.x > 0.0) normal = normalize(mix(normal, facetNormal, facet));
+  vec3 emitted = emissive.rgb;
+  if (flags.z > 0.5) emitted *= texture(emissiveMap, vUv).rgb;
 
-  // lights_physical_fragment
-  PhysicalMaterial material;
-  material.diffuseColor = diffuseColor.rgb;
-  material.diffuseContribution = diffuseColor.rgb * (1.0 - metalnessFactor);
-  material.metalness = metalnessFactor;
-  vec3 dxy = max(abs(dFdx(nonPerturbedNormal)), abs(dFdy(nonPerturbedNormal)));
-  float geometryRoughness = max(max(dxy.x, dxy.y), dxy.z);
-  material.roughness = max(roughnessFactor, 0.045);
-  material.roughness += geometryRoughness;
-  material.roughness = min(material.roughness, 1.0);
-  material.specularColor = vec3(0.04);   // ior 1.5, specularIntensity 1
-  material.specularColorBlended = mix(material.specularColor, diffuseColor.rgb, metalnessFactor);
-  material.specularF90 = 1.0;
-  material.clearcoat = saturate(pbr.z);
-  material.clearcoatRoughness = max(pbr.w, 0.045);
-  material.clearcoatRoughness += geometryRoughness;
-  material.clearcoatRoughness = min(material.clearcoatRoughness, 1.0);
-  material.clearcoatF0 = vec3(0.04);
-  material.clearcoatF90 = 1.0;
+  // lights_physical_fragment. Curved surfaces are rougher, so that sub-pixel highlights do not sparkle.
+  Surface s;
+  s.normal = normal;
+  s.viewDir = normalize(cameraPosition - vWorldPosition);
+  s.diffuse = diffuseColor.rgb * (1.0 - metalness);
+  s.specularF0 = mix(vec3(DIELECTRIC_F0), diffuseColor.rgb, metalness);
+  float curvature = max3(max(abs(dFdx(normal)), abs(dFdy(normal))));
+  s.roughness = min(max(pbr.x, 0.045) + curvature, 1.0);
+  s.clearcoatRoughness = min(max(pbr.w, 0.045) + curvature, 1.0);
+  float dotNV = saturate(dot(normal, s.viewDir));
+  s.dfg = textureLod(dfgLUT, vec2(s.roughness, dotNV), 0.0).rg;
+  s.energyCompensation = 1.0 + s.specularF0 * (1.0 / (s.dfg.x + s.dfg.y) - 1.0);
 
   // lights_fragment_begin
-  vec3 geometryNormal = normal;
-  vec3 geometryViewDir = normalize(cameraPosition - vWorldPosition);
-  vec3 geometryClearcoatNormal = clearcoatNormal;
-  float dotNVms = saturate(dot(geometryNormal, geometryViewDir));
-  material.dfg = textureLod(dfgLUT, vec2(material.roughness, dotNVms), 0.0).rg;
-  float EssMs = material.dfg.x + material.dfg.y;
-  material.multiScatteringCompensation = 1.0 + material.specularColorBlended * (1.0 / EssMs - 1.0);
-
-  IncidentLight directLight;
   for (int i = 0; i < int(counts.x); i++) {
-    vec3 lVector = pointLights[i].position.xyz - vWorldPosition;
-    directLight.direction = normalize(lVector);
-    directLight.color = pointLights[i].color.rgb * getDistanceAttenuation(length(lVector), pointLights[i].position.w, pointLights[i].color.w);
-    RE_Direct(directLight, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
+    vec3 toLight = pointLights[i].position.xyz - vWorldPosition;
+    addLight(pointLights[i].color.rgb * falloff(toLight), normalize(toLight), s);
   }
   for (int i = 0; i < int(counts.y); i++) {
-    vec3 lVector = spotLights[i].position.xyz - vWorldPosition;
-    directLight.direction = normalize(lVector);
-    float angleCos = dot(directLight.direction, spotLights[i].direction.xyz);
-    float spotAttenuation = smoothstep(spotCone[i].x, spotCone[i].y, angleCos);
-    if (spotAttenuation > 0.0) {
-      directLight.color = spotLights[i].color.rgb * spotAttenuation *
-        getDistanceAttenuation(length(lVector), spotLights[i].position.w, spotLights[i].direction.w);
-      RE_Direct(directLight, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
-    }
+    vec3 toLight = spotLights[i].position.xyz - vWorldPosition, dir = normalize(toLight);
+    float cone = smoothstep(spotLights[i].position.w, spotLights[i].direction.w, dot(dir, spotLights[i].direction.xyz));
+    if (cone > 0.0) addLight(spotLights[i].color.rgb * cone * falloff(toLight), dir, s);
   }
   if (dot(dirColor.rgb, dirColor.rgb) > 0.0) {
-    directLight.color = dirColor.rgb;
-    directLight.direction = dirDirection.xyz;
-    if (shadowParams.w > 0.5 && flags2.y > 0.5) directLight.color *= getShadow(shadowMatrix * vec4(vWorldPosition, 1.0));
-    RE_Direct(directLight, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
+    vec3 color = dirColor.rgb;
+    if (shadowParams.z > 0.5 && flags.x > 0.5) color *= getShadow(shadowMatrix * vec4(vWorldPosition, 1.0));
+    addLight(color, dirDirection.xyz, s);
   }
-  vec3 irradiance = getHemisphereLightIrradiance(geometryNormal);
-  vec3 radiance = getIndirectLightRadiance(reflect(-geometryViewDir, geometryNormal), geometryNormal, material.roughness);
-  vec3 clearcoatRadiance = getIndirectLightRadiance(reflect(-geometryViewDir, geometryClearcoatNormal), geometryClearcoatNormal, material.clearcoatRoughness);
 
-  // lights_fragment_maps
-  irradiance += getIBLIrradiance(geometryNormal);
-  radiance += getIBLRadiance(geometryViewDir, geometryNormal, material.roughness);
-  clearcoatRadiance += getIBLRadiance(geometryViewDir, geometryClearcoatNormal, material.clearcoatRoughness);
+  // lights_fragment_maps + lights_fragment_end
+  vec3 irradiance = getHemisphereLightIrradiance(normal);
+  if (counts.z > 0.5) irradiance += PI * textureLod(envMap, normal, counts.w).rgb;
+  vec3 single, multi, metalSingle, metalMulti;
+  scatter(s.dfg, vec3(DIELECTRIC_F0), single, multi);
+  scatter(s.dfg, diffuseColor.rgb, metalSingle, metalMulti);
+  diffuseLight += irradiance * (RECIPROCAL_PI * s.diffuse) * (1.0 - single - multi);
+  vec3 reflected = reflect(-s.viewDir, normal);
+  specularLight += indirectSpecular(reflected, normal, s.roughness) * (mix(single, metalSingle, metalness) + mix(multi, metalMulti, metalness));
 
-  // lights_fragment_end
-  RE_IndirectDiffuse(irradiance, material, reflectedLight);
-  RE_IndirectSpecular(radiance, clearcoatRadiance, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
-
-  vec3 totalDiffuse = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
-  vec3 totalSpecular = reflectedLight.directSpecular + reflectedLight.indirectSpecular;
-  vec3 outgoingLight = totalDiffuse + totalSpecular + totalEmissiveRadiance;
-  float dotNVcc = saturate(dot(geometryClearcoatNormal, geometryViewDir));
-  vec3 Fcc = F_Schlick(material.clearcoatF0, material.clearcoatF90, dotNVcc);
-  outgoingLight = outgoingLight * (1.0 - material.clearcoat * Fcc) + (clearcoatSpecularDirect + clearcoatSpecularIndirect) * material.clearcoat;
+  vec3 outgoingLight = diffuseLight + specularLight + emitted;
+  if (pbr.z > 0.0) {
+    vec2 fab = textureLod(dfgLUT, vec2(s.clearcoatRoughness, dotNV), 0.0).rg;
+    clearcoatLight += indirectSpecular(reflected, normal, s.clearcoatRoughness) * (DIELECTRIC_F0 * fab.x + fab.y);
+    outgoingLight = outgoingLight * (1.0 - pbr.z * F_Schlick(vec3(DIELECTRIC_F0), dotNV)) + clearcoatLight * pbr.z;
+  }
 
   // opaque_fragment
   outColor = vec4(outgoingLight, flags.w > 0.5 ? diffuseColor.a : 1.0);

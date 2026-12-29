@@ -3,19 +3,18 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <numbers>
 
 #include "render/wreck.h"
 
 namespace fnero {
 
 namespace {
-constexpr double PI = 3.141592653589793;
+constexpr double PI = std::numbers::pi;
 // Debris keeps most of the machine's speed. Without it the chase camera, 13 units
 // behind at over 100 units/s, passes every impact within a few frames.
 constexpr double CARRY = 0.92;
 constexpr double DUST_CARRY = 0.78;
-// Matrix4().makeScale(0, 0, 0)
-const glm::mat4 ZERO = glm::mat4(glm::vec4(0), glm::vec4(0), glm::vec4(0), glm::vec4(0, 0, 0, 1));
 }  // namespace
 
 double VoxelParticleSystem::random() { return std::uniform_real_distribution<double>(0.0, 1.0)(rng); }
@@ -25,11 +24,7 @@ double VoxelParticleSystem::random() { return std::uniform_real_distribution<dou
  * renders sparks, boost trails, pit recharge voxels, Death Wind streaks,
  * jump dust, and dramatic 120-cube hovercraft & mine shatter explosions!
  */
-VoxelParticleSystem::VoxelParticleSystem()
-    : instanceMatrix(MAX_PARTICLES, ZERO), instanceColor(MAX_PARTICLES, glm::vec3(1.0f)), particles(MAX_PARTICLES) {
-  matrixNeedsUpdate = true;
-  colorNeedsUpdate = true;
-}
+VoxelParticleSystem::VoxelParticleSystem() : particles(MAX_PARTICLES) {}
 
 void VoxelParticleSystem::spawn(double x, double y, double z, double vx, double vy, double vz, uint32_t colorHex,
                                 double size, double maxAge, double gravity, double glow) {
@@ -128,24 +123,19 @@ void VoxelParticleSystem::emitPitHeal(double x, double y, double z, Carry carry)
 }
 
 void VoxelParticleSystem::clear() {
-  for (int i = 0; i < MAX_PARTICLES; i++) {
-    particles[i].active = false;
-    instanceMatrix[i] = ZERO;
-  }
-  matrixNeedsUpdate = true;
+  for (VoxelParticle& p : particles) p.active = false;
+  matrices.clear();
+  colors.clear();
 }
 
 void VoxelParticleSystem::update(double dt, Carry view, const glm::dvec3& eye) {
-  bool anyChanged = false;
-  for (int i = 0; i < MAX_PARTICLES; i++) {
-    VoxelParticle& p = particles[i];
+  matrices.clear();
+  colors.clear();
+  for (VoxelParticle& p : particles) {
     if (!p.active) continue;
-    anyChanged = true;
     p.age += dt;
     if (p.age >= p.maxAge) {
       p.active = false;
-      dummy.scale = glm::dvec3(0.0);
-      instanceMatrix[i] = glm::mat4(dummy.matrix());
       continue;
     }
 
@@ -167,8 +157,8 @@ void VoxelParticleSystem::update(double dt, Carry view, const glm::dvec3& eye) {
     if (p.heat > 0) {
       const glm::dvec3 pos(p.x, p.y, p.z), vel(p.vx, p.vy, p.vz);
       const double near = std::clamp((glm::distance(pos, eye) - 2) / 9, 0.0, 1.0);
-      instanceMatrix[i] = glm::mat4(streakMatrix(pos, vel - glm::dvec3(view.x, 0, view.z), p.size * std::min(1.0, lifeFrac * 2.5) * near, 0.027 * near));
-      instanceColor[i] = heatColor(p.heat * (0.36 + 0.64 * lifeFrac)) * float(1.3 + 1.1 * lifeFrac * lifeFrac);  // it thins out before it turns dark
+      matrices.push_back(glm::mat4(streakMatrix(pos, vel - glm::dvec3(view.x, 0, view.z), p.size * std::min(1.0, lifeFrac * 2.5) * near, 0.027 * near)));
+      colors.push_back(heatColor(p.heat * (0.36 + 0.64 * lifeFrac)) * float(1.3 + 1.1 * lifeFrac * lifeFrac));  // it thins out before it turns dark
       if (p.pops && lifeFrac < 0.45) {
         p.pops = false;
         const double size = p.size;
@@ -180,15 +170,8 @@ void VoxelParticleSystem::update(double dt, Carry view, const glm::dvec3& eye) {
       continue;
     }
     const double sc = p.size * std::max(0.05, lifeFrac);
-    dummy.position = {p.x, p.y, p.z};
-    dummy.rotation = {p.rx, p.ry, 0};
-    dummy.scale = glm::dvec3(sc);
-    instanceMatrix[i] = glm::mat4(dummy.matrix());
-    instanceColor[i] = glm::vec3(p.color);
-  }
-  if (anyChanged) {
-    matrixNeedsUpdate = true;
-    colorNeedsUpdate = true;
+    matrices.push_back(glm::mat4(composeMatrix({p.x, p.y, p.z}, quaternionFromEuler({p.rx, p.ry, 0}), glm::dvec3(sc))));
+    colors.push_back(glm::vec3(p.color));
   }
 }
 
@@ -198,15 +181,7 @@ VoxelParticleMesh::VoxelParticleMesh(gfx::Device& dev) : mesh(dev, gfx::boxGeome
   mat.color = glm::vec3(1.0f);
 }
 
-void VoxelParticleMesh::upload(VoxelParticleSystem& system) {
-  if (!system.matrixNeedsUpdate && !system.colorNeedsUpdate) return;
-  for (int i = 0; i < MAX_PARTICLES; i++) {
-    mesh.setMatrixAt(i, system.instanceMatrix[i]);
-    mesh.setColorAt(i, system.instanceColor[i]);
-  }
-  mesh.upload();
-  system.matrixNeedsUpdate = system.colorNeedsUpdate = false;
-}
+void VoxelParticleMesh::upload(const VoxelParticleSystem& system) { mesh.upload(system.matrices, system.colors); }
 
 void VoxelParticleMesh::draw(gfx::Pass& pass, const gfx::RenderTarget& target, gfx::MeshRenderer& renderer) const {
   renderer.draw(pass, target, mesh, glm::mat4(1.0f), mat);

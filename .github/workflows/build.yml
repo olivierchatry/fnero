@@ -13,7 +13,7 @@ permissions:
 env:
   # The cartridge ROM is not in the repository. These are the tests that do without it; the full suite
   # (ctest --test-dir build) needs a local ROM.
-  FILTER: "*V8 bit for bit,*ECMAScript*,*speedometer*,*race times*,*best lap*,*best-lap*,writePng*,*impact particles*,*jet trails*,looks for the ROM*,the file dialog*,*panorama seam*,*violet dithering*,*dust columns*,*rolls up behind the wings*,wreck:*,a saved ghost run*,satellaview: the practice menu*"
+  FILTER: "*V8 bit for bit,*ECMAScript*,*speedometer*,*best lap*,*best-lap*,writePng*,*impact particles*,*jet trails*,looks for the ROM*,the file dialog*,*panorama seam*,*violet dithering*,*dust columns*,*rolls up behind the wings*,wreck:*,a saved ghost run*,*Grand Prix championship*,*sectors of a mesh*,*rectangle beside the canvas*,satellaview: the practice menu*"
 
 jobs:
   build:
@@ -115,7 +115,7 @@ jobs:
         run: cmake --build build-web --target fnero fnero_tests
 
       # Same ROM-free tests, in Node: above all the bit-for-bit maths (cmake/wasm_fma.cmake). The Node
-      # build leaves out the GPU fog test and the threaded part of the file dialog test.
+      # build leaves out the GPU tests and the threaded part of the file dialog test.
       - name: Test
         run: node build-web/fnero_tests.js -tc="$FILTER"
 

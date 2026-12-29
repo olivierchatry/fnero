@@ -1,5 +1,6 @@
 #pragma once
-// JS Number semantics needed for bit parity with the TS game (V8). Shared by rom/ and engine/.
+// JavaScript Number semantics: the golden runs of the simulation were recorded in V8, and it must match them
+// bit for bit. Shared by rom/ and engine/.
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
@@ -30,7 +31,7 @@ inline double jsSign(double x) { return x > 0 ? 1.0 : x < 0 ? -1.0 : x; }
 // Math.hypot(a, b) exactly as V8 computes it (builtins/math.tq MathHypot): scale by the
 // larger magnitude, Kahan-sum the squares, then sqrt(sum) * max. It is not libm: Apple's
 // std::hypot differs in the last ulp for about a third of inputs, which shifted hull
-// contact separations and broke bit parity with the TS engine. Needs -ffp-contract=off.
+// contact separations and broke the match with the golden runs. Needs -ffp-contract=off.
 inline double jsHypot(double a, double b) {
 #if defined(__clang__)
 #pragma clang fp contract(off)
@@ -55,8 +56,7 @@ inline double jsHypot(double a, double b) {
 }
 
 // Math.sin, Math.cos and Math.atan2 exactly as V8 computes them (fdlibm, see js_math.cpp).
-// Use these at every simulation call site where the TS calls Math.sin/cos/atan2; rendering
-// keeps std:: math.
+// Use these everywhere in the simulation; rendering keeps std:: math.
 double jsSin(double x);
 double jsCos(double x);
 double jsAtan2(double y, double x);

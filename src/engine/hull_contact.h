@@ -1,5 +1,4 @@
 #pragma once
-// Port of src/engine/hullContact.ts.
 #include <functional>
 #include <memory>
 #include <optional>
@@ -16,7 +15,7 @@ struct HullPoint {
   double x, y;
 };
 
-// Pick<RacerState, 'x' | 'y' | 'z' | 'heading' | 'visualRoll' | 'visualPitch'> & { rudderAngle }
+// The part of a RacerState that places its hull, and the rudders.
 struct HullPose {
   double x = 0;
   double y = 0;
@@ -38,13 +37,13 @@ struct Projection {
   double high;
 };
 
-// Poses, when given, are indexed by racer id (TS `poses?.[racer.id]`). An empty span means none.
+// Poses, when given, are indexed by racer id. An empty span means none.
 using HullPoses = std::span<const HullPose>;
 
 // The race rig rotates each rudder, then rolls and pitches the body, then
 // turns the whole machine. Keep offsets relative to the racer so that a
 // separation pass can move it without rebuilding its outline.
-// Cached per racer/pose object like the TS WeakMap (not thread safe).
+// Cached per racer/pose object (not thread safe).
 std::shared_ptr<const Projection> projectHull(const FZeroRomData& rom, const RacerState& r,
                                               const HullPose* pose = nullptr);
 

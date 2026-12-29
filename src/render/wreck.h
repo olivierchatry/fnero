@@ -1,5 +1,5 @@
 #pragma once
-// The end of the player's machine (C++ only; the CPU machines never explode). The hull breaks along
+// The end of the player's machine (the CPU machines never explode). The hull breaks along
 // jagged cuts into pieces made of its own voxels. They hang in the air for a moment, then fall on the
 // road, or past its edge into the void, while the cuts cool down and the reactor dies.
 //
@@ -78,7 +78,6 @@ class Wreck {
   glm::vec3 light() const;                                   // what the fire gives off: a point light, in candela
   double kick() const { return kick_; }                       // a detonation in the last update(), 0..1
   double glow() const;                                       // heat of the cuts
-  const WreckParts& parts() const { return parts_; }
   const std::vector<Body>& bodies() const { return bodies_; }
   const std::vector<Cube>& cubes() const { return cubes_; }
 
@@ -100,7 +99,7 @@ class Wreck {
   double kick_ = 0;
   double hitBottom_ = 0;                       // age at which the keel met the ground far below the road, or 0
   glm::dvec3 origin_{0.0}, engine_{1.0};
-  std::mt19937_64 rng_{0xdead};
+  std::mt19937_64 rng_;
 };
 
 class WreckRenderer {

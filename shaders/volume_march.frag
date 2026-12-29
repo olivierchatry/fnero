@@ -1,12 +1,10 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// Participating medium: rgb in-scatter, a transmittance. Began as postFx.ts VolumeMarchShader and
-// differs on purpose. The TS march stopped 170 units from the camera, so floodlight beams popped in.
+// Participating medium: rgb in-scatter, a transmittance.
 // - Air haze and exhaust halos: closed form.
 // - Floodlight beams: integrated only where the ray crosses each cone, so they look the same from any
 //   distance and fade with the venue's own fog.
-// - Ground fog: tall billows over a dense base (the TS fog was a 1-unit blanket that ended with the
-//   fluid grid). In the box of air around the player the fluid (fog_fluid.h) carries the billows along;
+// - Ground fog: tall billows over a dense base. In the box of air around the player the fluid (fog_fluid.h) carries the billows along;
 //   beyond it the same banks stand still.
 // - Ships add nothing to the fog: they part it, gather it along their edges and clear it behind them.
 // The start offset changes every frame (interleaved gradient noise) so the resolve can average it.
@@ -120,9 +118,8 @@ float hazeOptical(float dy, float t) {
 
 // What the venue's distance and height fog (post_atmosphere.frag) leave of a beam at distance t.
 float venueFog(float dy, float t) {
-  float fd = uTargetFog.y * t, by = uTargetFog.w * dy * t;
-  float line = abs(by) > 1e-4 ? (1.0 - exp(-by)) / by : 1.0;
-  return exp(-fd * fd - min(uTargetFog.z * exp(-uTargetFog.w * (uCamPos.y + 36.0)) * line * t, 30.0));
+  float fd = uTargetFog.y * t;
+  return exp(-fd * fd - min(heightFogOptical(uCamPos.y, dy * t, t, uTargetFog.z, uTargetFog.w), 30.0));
 }
 
 // How much of the air at p the fluid moves: all of it in the box around the player, none outside.
@@ -147,8 +144,7 @@ void main() {
   vec3 scatter = uSunColor * (pow(mu, 12.0) * 0.25 + pow(mu, 96.0) * 0.8);
   float sceneDist = depth >= 0.99999 ? 1e4 : length(worldAt(vUv, depth) - uCamPos);
   // Interleaved gradient noise across the screen, golden-ratio steps over time: the resolve sees every offset.
-  float jitter = fract(52.9829189 * fract(dot(glFragCoord(uTargetFog.x), vec2(0.06711056, 0.00583715)))
-                     + 0.61803399 * mod(uFrame, 64.0));
+  float jitter = fract(interleavedGradientNoise(glFragCoord(uTargetFog.x)) + 0.61803399 * mod(uFrame, 64.0));
 
   // The fog lies on the ground. The fluid's box follows the ships into the air.
   float tEnd = min(sceneDist, FOG_RANGE);
@@ -239,7 +235,7 @@ void main() {
       vec3 toward = KEY_LIGHT * 0.5;
       if (calm != p) toward -= textureLod(tAir, uvw + toward / FOG_BOX, 0.0).xyz * fluid - (p - calm);
       float lit = clamp(0.5 - dot(puffs.gba, toward) * 3.0, 0.0, 1.0);
-      float open = exp(-max(height * (0.5 + puff + 0.5) - y, 0.0) * 0.4);  // 0 deep in a bank .. 1 at its crest
+      float open = exp(-max(height * (1.0 + puff) - y, 0.0) * 0.4);  // 0 deep in a bank .. 1 at its crest
       float shade = mix(fold, 1.3, open * (0.35 + 0.65 * lit)) * (1.0 + 0.5 * clamp(gather, 0.0, 2.0));  // gathered fog catches more light
       vec3 sunLit = scatter * (0.2 + 0.8 * lit) * open + uSunColor * 0.3 * lit * open;
       vec3 src = uGroundFogColor * shade + sunLit + lights * (0.3 + 0.4 * open);
@@ -272,7 +268,7 @@ void main() {
     }
     inscat += uLightCol[beams[n]].rgb * sum * dt * venueFog(dir.y, 0.5 * (spans[n].x + spans[n].y));
   }
-  if (uSkullDirection.y > 0.0 && dir.y > 0.0)
-    inscat += skullLight(dir, sceneDist, jitter) * trans * exp(-hazeOptical(dir.y, sceneDist));
-  outColor = vec4(inscat, trans * exp(-hazeOptical(dir.y, sceneDist)));
+  trans *= exp(-hazeOptical(dir.y, sceneDist));
+  if (uSkullDirection.y > 0.0 && dir.y > 0.0) inscat += skullLight(dir, sceneDist, jitter) * trans;
+  outColor = vec4(inscat, trans);
 }

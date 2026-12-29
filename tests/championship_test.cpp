@@ -1,6 +1,5 @@
-// C++-only tests (no vitest counterpart): the main.ts game-flow logic ported to game/championship.h.
+// Best laps, ghost runs and the Grand Prix championship (game/championship.h).
 #include <doctest/doctest.h>
-
 
 #include <cstdio>
 #include <filesystem>
@@ -8,46 +7,17 @@
 #include <string>
 
 #include "game/championship.h"
-#include "test_rom.h"
 
 using namespace fnero;
 
 namespace {
-const FZeroRomData& rom() {
-  static const FZeroRomData r = parseFZeroRom(testRomBytes());
-  return r;
-}
 RacerState finisher(int32_t rank) {
   RacerState p;
   p.rank = rank;
   p.finished = true;
-  p.raceTime = 125.5;
-  p.bestLapTime = 24.25;
-  p.lapTimes = {25.1, 24.9, 24.25, 25.0, 26.25};
   return p;
 }
 }  // namespace
-
-TEST_CASE("formats race times and ordinals like main.ts") {
-  CHECK(formatTime(std::nullopt) == "--'--\"--");
-  CHECK(formatTime(std::numeric_limits<double>::infinity()) == "--'--\"--");
-  CHECK(formatTime(0) == "0'00\"00");
-  CHECK(formatTime(83.456) == "1'23\"45");
-  CHECK(formatTime(600.999) == "10'00\"99");
-  CHECK(std::string(ordinalSuffix(1)) == "ST");
-  CHECK(std::string(ordinalSuffix(2)) == "ND");
-  CHECK(std::string(ordinalSuffix(3)) == "RD");
-  CHECK(std::string(ordinalSuffix(4)) == "TH");
-  CHECK(std::string(ordinalSuffix(11)) == "TH");
-  CHECK(std::string(ordinalSuffix(12)) == "TH");
-  CHECK(std::string(ordinalSuffix(21)) == "ST");
-  // Number.prototype.toFixed: ties on the exact binary value round up, others to nearest.
-  CHECK(jsToFixed(1.0625, 3) == "1.063");
-  CHECK(jsToFixed(83.4564, 3) == "83.456");
-  CHECK(jsToFixed(1.0005, 3) == "1.000");  // 1.0005 is 1.000499999... in binary
-  CHECK(jsToFixed(9.9996, 3) == "10.000");
-  CHECK(jsToFixed(-0.0001, 3) == "-0.000");
-}
 
 TEST_CASE("persists the best lap per track and keeps only faster ones") {
   const std::string path = (std::filesystem::temp_directory_path() / "fnero_best_laps_test.txt").string();
@@ -60,7 +30,7 @@ TEST_CASE("persists the best lap per track and keeps only faster ones") {
     store.saveIfFaster(3, 31.23456);
     store.saveIfFaster(3, 32.0);  // slower: ignored
     store.saveIfFaster(7, 40.5);
-    CHECK(store.load(3) == doctest::Approx(31.235));  // stored as toFixed(3)
+    CHECK(store.load(3) == doctest::Approx(31.235));  // stored to the millisecond
   }
   {
     BestLapStore reopened(path);
@@ -73,13 +43,13 @@ TEST_CASE("persists the best lap per track and keeps only faster ones") {
   std::string all((std::istreambuf_iterator<char>(in)), {});
   CHECK(all.find("fnero_best_lap_t3=30.000") != std::string::npos);
   CHECK(all.find("fnero_best_lap_t7=40.500") != std::string::npos);
-  {  // corrupt values read as missing (parseFloat -> NaN -> null)
+  {  // corrupt values read as missing
     std::ofstream bad(path, std::ios::trunc);
-    bad << "fnero_best_lap_t3=abc\nfnero_best_lap_t4=\ngarbage\n";
+    bad << "fnero_best_lap_t3=abc\nfnero_best_lap_t4=\nfnero_best_lap_t5=1e100\nfnero_best_lap_t6=-3\nfnero_best_lap_t7=1oops\ngarbage\n";
   }
   BestLapStore corrupt(path);
   CHECK_FALSE(corrupt.load(3).has_value());
-  CHECK_FALSE(corrupt.load(4).has_value());
+  for (const int track : {4, 5, 6, 7}) CHECK_FALSE(corrupt.load(track).has_value());
   std::remove(path.c_str());
 }
 
@@ -101,7 +71,7 @@ TEST_CASE("a failed best-lap save keeps the previous file and value") {
   fs::create_directory(path + ".tmp");  // the temp file cannot be created: the write fails
   BestLapStore store(path);
   store.saveIfFaster(2, 40.0);
-  CHECK(store.load(2) == doctest::Approx(45.0));  // like a setItem that threw
+  CHECK(store.load(2) == doctest::Approx(45.0));
   CHECK(contents() == before);
   fs::remove_all(path + ".tmp");
   store.saveIfFaster(2, 40.0);  // storage works again
@@ -130,96 +100,72 @@ TEST_CASE("a saved ghost run comes back whole, and a damaged file has none") {
   run.records[7].y = 4096;  // off the map
   REQUIRE(saveGhost(path, run));
   CHECK_FALSE(loadGhost(path));
-  std::ofstream(path, std::ios::trunc) << "short";
-  CHECK_FALSE(loadGhost(path));
+  run.records[7].y = 4095;
+  REQUIRE(saveGhost(path, run));
+  const uintmax_t whole = std::filesystem::file_size(path);
+  for (const uintmax_t size : {whole - 3, whole + 8, uintmax_t(1) << 20, uintmax_t(12), uintmax_t(4)}) {
+    std::filesystem::resize_file(path, size);  // cut, or followed by zeros
+    CHECK_FALSE(loadGhost(path));
+  }
+  // 60 s is written 01 00 00: not 00 60 00, nor 00 5a 00.
+  run.timeSec = 60, run.records.resize(2000);
+  REQUIRE(saveGhost(path, run));
+  CHECK(loadGhost(path));
+  for (const char* clock : {"\x00\x60", "\x00\x5a"}) {
+    std::fstream(path, std::ios::binary | std::ios::in | std::ios::out).write(clock, 2);
+    CHECK_FALSE(loadGhost(path));
+  }
+  for (const std::string& bytes : {std::string("short"), std::string(12, '\0')}) {
+    std::ofstream(path, std::ios::trunc) << bytes;
+    CHECK_FALSE(loadGhost(path));
+  }
   std::remove(path.c_str());
 }
 
 TEST_CASE("runs a Grand Prix championship through the results screen") {
-  const auto& tracks = rom().trackList;
-  GrandPrixState gp;
+  const GameMode mode = GameMode::grand_prix;
   const int32_t league = 1;  // QUEEN: tracks 5..9
+  GrandPrixState gp;
 
-  // Win race 1: +1000, NEXT button names race 2, the primary click advances.
-  RacerState p = finisher(1);
-  RaceResultView v = buildRaceResult(p, GameMode::grand_prix, tracks[5], tracks, "BLUE FALCON", league, gp);
-  CHECK(v.title == "1ST PLACE!");
-  CHECK(v.titleColor == 0xffd43b);
-  CHECK(v.kicker == tracks[5].name);
-  CHECK(gp.score == 1000);
-  CHECK(v.primaryVisible);
-  CHECK(v.primaryLabel == "NEXT: " + tracks[6].name);
-  REQUIRE(v.summaryLines.size() == 3);
-  CHECK(v.summaryLines[0] == "MACHINE: <b>BLUE FALCON</b>");
-  CHECK(v.summaryLines[2] == "LEAGUE: <b>QUEEN</b> (1/5) \u2022 SCORE: <b>1000</b> \u2022 SPARES: <b>3</b>");
-  CHECK(v.splits[2] == doctest::Approx(24.25));
-  CHECK(resultPrimaryTrack(p, GameMode::grand_prix, 5, league, gp) == 6);
-  CHECK(gp.raceOffset == 1);
+  // 1st, 2nd and 3rd place score 1000, 700 and 500, and the next race follows.
+  const int32_t scores[] = {1000, 1700, 2200};
+  for (int32_t rank = 1; rank <= 3; rank++) {
+    const RacerState p = finisher(rank);
+    CHECK(applyRaceResult(p, mode, gp));
+    CHECK(gp.score == scores[rank - 1]);
+    CHECK(resultPrimaryTrack(p, mode, 4 + rank, league, gp) == 5 + rank);
+    CHECK(gp.raceOffset == rank);
+  }
 
-  // 2nd and 3rd place score 700 and 500.
-  p = finisher(2);
-  buildRaceResult(p, GameMode::grand_prix, tracks[6], tracks, "X", league, gp);
-  CHECK(gp.score == 1700);
-  CHECK(resultPrimaryTrack(p, GameMode::grand_prix, 6, league, gp) == 7);
-  p = finisher(3);
-  v = buildRaceResult(p, GameMode::grand_prix, tracks[7], tracks, "X", league, gp);
-  CHECK(gp.score == 2200);
-  CHECK(v.titleColor == 0x22e6ff);
-
-  // Rank-out costs a spare and offers it; the primary click retries the same track.
-  p = finisher(8);
+  // Rank-out costs a spare machine, which retries the same track.
+  RacerState p = finisher(8);
   p.rankedOut = true;
-  v = buildRaceResult(p, GameMode::grand_prix, tracks[7], tracks, "X", league, gp);
-  CHECK(v.kicker == "GRAND PRIX CUTOFF MISSED");
-  CHECK(v.title == "RANKED OUT (8TH)");
-  CHECK(v.titleColor == 0xff8833);
+  CHECK(applyRaceResult(p, mode, gp));
   CHECK(gp.spareMachines == 2);
   CHECK(gp.score == 2200);
-  CHECK(v.primaryLabel == "USE SPARE (\u00d72)");
-  const int32_t offset = gp.raceOffset;
-  CHECK(resultPrimaryTrack(p, GameMode::grand_prix, 7, league, gp) == 7);
-  CHECK(gp.raceOffset == offset);
+  CHECK(resultPrimaryTrack(p, mode, 8, league, gp) == 8);
+  CHECK(gp.raceOffset == 3);
 
-  // Explosions: out of bounds vs destroyed; spares never go below 0 and the button disappears.
+  // So do explosions, until none is left; the count never goes below 0.
   p = RacerState{};
   p.exploded = true;
-  p.fellOut = true;
-  v = buildRaceResult(p, GameMode::grand_prix, tracks[7], tracks, "X", league, gp);
-  CHECK(v.kicker == "OUT OF BOUNDS");
-  CHECK(v.title == "CRASH OUT!");
+  CHECK(applyRaceResult(p, mode, gp));
   CHECK(gp.spareMachines == 1);
-  p.fellOut = false;
-  v = buildRaceResult(p, GameMode::grand_prix, tracks[7], tracks, "X", league, gp);
-  CHECK(v.kicker == "MACHINE DESTROYED");
-  CHECK(gp.spareMachines == 0);
-  CHECK_FALSE(v.primaryVisible);
-  buildRaceResult(p, GameMode::grand_prix, tracks[7], tracks, "X", league, gp);
+  CHECK_FALSE(applyRaceResult(p, mode, gp));
+  CHECK_FALSE(applyRaceResult(p, mode, gp));
   CHECK(gp.spareMachines == 0);
 
-  // Winning the last race of the league crowns the champion, with no next race.
+  // Nothing follows the last race of the league.
   gp.raceOffset = 4;
   p = finisher(1);
-  v = buildRaceResult(p, GameMode::grand_prix, tracks[9], tracks, "X", league, gp);
-  CHECK(v.title == "QUEEN CHAMPION!");
-  CHECK_FALSE(v.primaryVisible);
-  CHECK(resultPrimaryTrack(p, GameMode::grand_prix, 9, league, gp) == 9);
+  CHECK_FALSE(applyRaceResult(p, mode, gp));
+  CHECK(resultPrimaryTrack(p, mode, 9, league, gp) == 9);
 
+  // Practice has no championship: no score, and crashes cost nothing.
   gp.reset();
-  CHECK(gp.raceOffset == 0);
-  CHECK(gp.spareMachines == 3);
-  CHECK(gp.score == 0);
-}
-
-TEST_CASE("practice results have no championship line, score or button") {
-  const auto& tracks = rom().trackList;
-  GrandPrixState gp;
-  RacerState p = finisher(2);
-  const RaceResultView v = buildRaceResult(p, GameMode::practice, tracks[0], tracks, "X", 0, gp);
-  CHECK(v.title == "2ND PLACE!");
-  CHECK(v.summaryLines.size() == 2);
-  CHECK_FALSE(v.primaryVisible);
-  CHECK(gp.score == 0);
+  CHECK_FALSE(applyRaceResult(p, GameMode::practice, gp));
   p.exploded = true;
-  buildRaceResult(p, GameMode::practice, tracks[0], tracks, "X", 0, gp);
-  CHECK(gp.spareMachines == 3);  // practice crashes cost nothing
+  CHECK_FALSE(applyRaceResult(p, GameMode::practice, gp));
+  CHECK(gp.score == 0);
+  CHECK(gp.spareMachines == 3);
 }

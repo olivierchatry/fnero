@@ -1,4 +1,4 @@
-// Port of tests/physicsReference.test.ts.
+// The player's machine, frame by frame against Snes9x recordings.
 #include <doctest/doctest.h>
 
 #include <array>

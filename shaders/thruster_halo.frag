@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// HALO_FRAG of src/render/thrusters.ts.
+// Lens glow around each exit plane.
 #include "thrusters.glsl"
 
 layout(location = 0) in vec2 vP;

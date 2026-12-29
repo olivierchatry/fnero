@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// MIRROR_FRAG of src/render/thrusters.ts.
+// The jets, reflected in the road.
 #include "thrusters.glsl"
 CAMERA_BLOCK(FRAG_UBO);
 

@@ -1,6 +1,6 @@
 #pragma once
-// Port of src/audio/fzeroAudio.ts. An SDL3 audio stream callback plays the role
-// of the AudioWorklet; messages reach it through a lock-free SPSC ring.
+// Music and effects of the cartridge. An SDL3 audio stream callback runs the sound chip; messages reach it
+// through a lock-free SPSC ring.
 #include <SDL3/SDL_audio.h>
 
 #include <array>
@@ -57,12 +57,11 @@ class FZeroAudioEngine {
 
     explicit Output(double sampleRate);
     bool push(const Packet& packet);  // main thread; false when the ring is full
-    // Main thread, C++ only (codex final review, finding 8): delivery that never loses a load,
-    // pause or unload while the device stalls. What does not fit in the ring waits in `backlog`
+    // Main thread: delivery that never loses a load or an unload while the device stalls. What does not fit in the ring waits in `backlog`
     // and goes out, in order, on the next send() or flush(). A load starts a new generation: the
     // backlog is dropped and the audio thread skips the older packets still in the ring, so the
-    // new track starts without replaying the previous one's cues. When the backlog is full, the
-    // oldest plain port write (a transient cue) is dropped; the newest one is always kept.
+    // new track starts without replaying the previous one's cues. When the backlog is full, its
+    // oldest port write (a transient cue) is dropped.
     void send(Packet packet);
     void flush();
     static constexpr size_t MAX_BACKLOG = 256;

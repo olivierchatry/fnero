@@ -1,4 +1,4 @@
-// Port of tests/physics.test.ts.
+// The player's machine (engine/fzero_physics.h) and the start of a race.
 #include <doctest/doctest.h>
 
 #include <algorithm>

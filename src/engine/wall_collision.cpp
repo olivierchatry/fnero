@@ -71,9 +71,8 @@ bool applyWallContact(RacerState& r, const MachinePhysics& machine, std::vector<
     if (!destroyed) {
       r.energy -= hard ? machine.damageWallSlam : machine.damageRailScrape;
     }
-    RaceEvent e{hard ? RaceEventType::wall_slam : RaceEventType::rail_scrape, r.x, r.y, r.z, r.id, {}, {}, {}};
+    RaceEvent e{hard ? RaceEventType::wall_slam : RaceEventType::rail_scrape, r.x, r.y, r.z, r.id};
     e.side = side;
-    e.intensity = hard ? 1 : 0.5;
     events.push_back(e);
   }
   if (r.speed >= machine.wallMinSpeed) r.speed -= 0x10;

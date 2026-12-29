@@ -1,5 +1,5 @@
 #pragma once
-// Port of the encoder in scripts/exportMachines.ts.
+// Encoder of MagicaVoxel models.
 #include <cstdint>
 #include <vector>
 

@@ -8,22 +8,25 @@
 namespace fnero {
 
 namespace {
-constexpr int32_t QUANTUM = 128;  // Web Audio render quantum: messages apply between blocks
-// The worklet gets messages in real time, so each port state lasts a sim tick (16.7 ms
-// or more). Here a whole device buffer is rendered in one burst, so queued writes are
-// spaced out instead. The driver misses some values held for only three 128-sample SPC
+constexpr int32_t QUANTUM = 128;  // samples per block: messages apply between blocks
+// A whole device buffer is rendered in one burst, so queued port writes are spaced out. The driver misses some values held for only three 128-sample SPC
 // blocks (12 ms); four (16 ms) is reliable and still under a tick.
 constexpr double PORT_HOLD_SECONDS = 0.016;
 }
 
 FZeroAudioEngine::Output::Output(double sampleRate)
     : player(sampleRate),
-      // menuSelect's 40 ms window.setTimeout, counted in device frames.
+      // menuSelect's 40 ms, counted in device frames.
       releaseDelay(static_cast<int32_t>(sampleRate * 0.04)),
       // The extra frame covers rounding in SpcPlayer's resampling position.
       holdDelay(static_cast<int32_t>(std::ceil(sampleRate * PORT_HOLD_SECONDS)) + 1),
-      // GainNode.setTargetAtTime with a 15 ms time constant.
+      // An exponential approach with a 15 ms time constant.
       smoothing(static_cast<float>(1 - std::exp(-1 / (sampleRate * 0.015)))) {}
+
+// A load or an unload empties the queue, so only its first packet can be one, and that one stays.
+static void dropOldestCue(std::vector<FZeroAudioEngine::Packet>& queue) {
+  queue.erase(queue.begin() + (queue.front().message.type != AudioMessage::Type::ports));
+}
 
 bool FZeroAudioEngine::Output::push(const Packet& packet) {
   const uint32_t at = tail.load(std::memory_order_relaxed);
@@ -35,19 +38,14 @@ bool FZeroAudioEngine::Output::push(const Packet& packet) {
 
 void FZeroAudioEngine::Output::send(Packet packet) {
   if (packet.message.type == AudioMessage::Type::load || packet.message.type == AudioMessage::Type::unload) {
-    backlog.clear();  // the previous program's cues and pauses are obsolete
+    backlog.clear();  // the previous program's cues are obsolete
     currentGeneration.store(++generation, std::memory_order_release);
   }
   packet.generation = generation;
   flush();
   if (backlog.empty() && push(packet)) return;
   backlog.push_back(std::move(packet));
-  if (backlog.size() > MAX_BACKLOG) {
-    const auto transient = std::find_if(backlog.begin(), backlog.end() - 1, [](const Packet& p) {
-      return p.message.type == AudioMessage::Type::ports && !p.menuRelease && !p.cancelRelease;
-    });
-    if (transient != backlog.end() - 1) backlog.erase(transient);
-  }
+  if (backlog.size() > MAX_BACKLOG) dropOldestCue(backlog);
 }
 
 void FZeroAudioEngine::Output::flush() {
@@ -137,7 +135,7 @@ void FZeroAudioEngine::unlock() {
   }
   if (unavailable) return;
   if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-    // Run at the device's rate so that SpcPlayer does the only resampling, as in the TS.
+    // Run at the device's rate so that SpcPlayer does the only resampling.
     SDL_AudioSpec spec{};
     if (!SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr) || spec.freq <= 0) spec.freq = 48000;
     spec.format = SDL_AUDIO_F32;
@@ -165,12 +163,7 @@ void FZeroAudioEngine::post(const Packet& packet) {
     output->send(packet);
   } else if (!unavailable) {
     pending.push_back(packet);
-    if (pending.size() > 120) {  // before the device opens: drop the oldest transient cue only
-      const auto transient = std::find_if(pending.begin(), pending.end() - 1, [](const Packet& p) {
-        return p.message.type == AudioMessage::Type::ports && !p.menuRelease && !p.cancelRelease;
-      });
-      pending.erase(transient != pending.end() - 1 ? transient : pending.begin());
-    }
+    if (pending.size() > 120) dropOldestCue(pending);  // before the device opens
   }
 }
 
@@ -193,9 +186,9 @@ void FZeroAudioEngine::load(std::span<const uint8_t> rom, const TrackMetadata* t
     auto program = std::make_shared<const SoundProgram>(readSoundProgram(rom, track));
     post({{AudioMessage::Type::load, std::move(program), previous}, false, true});
   } catch (const std::exception& error) {
-    // C++ only: unload, not just pause, so neither the previous program nor an unbooted chip
-    // can be resumed or written to (codex final review, finding 4).
-    post({{AudioMessage::Type::unload, nullptr, {}, true}, false, true});
+    // Neither the previous program nor an unbooted chip
+    // can be resumed or written to.
+    post({{AudioMessage::Type::unload}, false, true});
     SDL_Log("Unsupported cartridge audio: %s", error.what());
   }
 }

@@ -1,5 +1,4 @@
-// C++ only (final review: ROM hardening, codex findings 1-3 and 12, gemini 1-2 and 7): any byte
-// buffer must either parse or throw std::runtime_error, and everything built from a parsed ROM
+// Any byte buffer must either parse or throw std::runtime_error, and everything built from a parsed ROM
 // (courses, collision hulls, fine render hulls) must either build or throw it too. Run this file
 // under -fsanitize=address,undefined to prove the "no crash, no out-of-bounds" half.
 #include <doctest/doctest.h>
@@ -98,6 +97,12 @@ TEST_CASE("rejects truncated, empty, oversized and odd-sized buffers before deco
   CHECK(parseFZeroRom(headered).checksum == parseFZeroRom(real).checksum);
 }
 
+TEST_CASE("refuses machines that the rails could push below a standstill") {
+  std::vector<uint8_t> rom = testRomBytes();
+  rom[snesPc(0, 0xfacb)] = 0, rom[snesPc(0, 0xfacc)] = 0;  // the first machine's rail speed
+  CHECK_THROWS_AS(parseFZeroRom(rom), std::runtime_error);
+}
+
 TEST_CASE("readRomFile checks the size before reading and reports errors") {
   namespace fs = std::filesystem;
   const fs::path dir = fs::temp_directory_path() / "fnero_rom_hardening_test";
@@ -129,7 +134,7 @@ TEST_CASE("zero-filled, random and bit-flipped ROMs parse and build, or throw ru
     (tryBuild(bytes, fine, race) == Outcome::built ? built : rejected)++;
   };
 
-  // Zero-filled and random cartridges with a valid title (gemini 1's reproduction).
+  // Zero-filled and random cartridges with a valid title.
   run(withTitle(std::vector<uint8_t>(524288, 0)), true, false);
   run(withTitle(std::vector<uint8_t>(524288, 0xff)), true, false);
   for (int i = 0; i < 3; i++) {
@@ -167,10 +172,10 @@ TEST_CASE("zero-filled, random and bit-flipped ROMs parse and build, or throw ru
 
 TEST_CASE("rejects malformed sprites: empty views and rudders outside the hull") {
   const FZeroRomData rom = parseFZeroRom(testRomBytes());
-  // Every view empty (codex 1: [left, right) = [48, 0), column 48 / -1 sampled).
+  // Every view empty ([left, right) = [48, 0), column 48 / -1 sampled).
   const std::vector<SpriteFrame> empty(FRONT + 1, SpriteFrame{});
   for (int m = 0; m < 4; m++) CHECK_THROWS_AS(sculptHull(m, rom.spritePalettes[4 + m], empty), std::runtime_error);
-  // Golden Fox side view cropped to rows 10..16 (codex 1: rudder base -3, top 87 of a 47-cell grid).
+  // Golden Fox side view cropped to rows 10..16 (rudder base -3, top 87 of a 47-cell grid).
   std::vector<SpriteFrame> fox = decodeMachineSprites(rom.rawRom, 2);
   for (int y = 0; y < FRAME_HEIGHT; y++)
     if (y < 10 || y > 16)
@@ -234,7 +239,7 @@ TEST_CASE("validates courses: empty, short, outside the world, unknown bank, bad
     bank[entry + 1] = uint8_t((bank[entry + 1] & 0x0f) | 0x70);
     CHECK_THROWS_AS(parseFZeroRom(bank).decodeTrack(0), std::runtime_error);
   }
-  // A two-point course with hint 0 (codex 2: the -3 search offset used to give index -1),
+  // A two-point course with hint 0 (the -3 search offset used to give index -1),
   // and wrapped 16-bit coordinates (the squared length used to overflow int32).
   const std::vector<Checkpoint> two{{100, 100, 0, 0, 0, 0}, {65000, 65000, 0, 0, 0, 0}};
   const NearestCheckpoint near = findNearestCheckpoint(two, 120, 120, 0);
@@ -242,7 +247,7 @@ TEST_CASE("validates courses: empty, short, outside the world, unknown bank, bad
   CHECK(near.index < 2);
 }
 
-// Codex finding 3: the process-wide corner cache treated a reused HullPart* as the original part,
+// The process-wide corner cache treated a reused HullPart* as the original part,
 // and the projection cache compared a raw hull address, so reloading the same ROM changed shapes.
 TEST_CASE("reloading the same ROM keeps every collision outline") {
   const std::vector<uint8_t>& bytes = testRomBytes();
@@ -270,7 +275,7 @@ TEST_CASE("reloading the same ROM keeps every collision outline") {
   const std::vector<Shape> first = shapes(*current);
   for (int reload = 1; reload <= 8; reload++) {
     CAPTURE(reload);
-    // Odd reloads build the next ROM before releasing the previous one (codex's order), even
+    // Odd reloads build the next ROM before releasing the previous one , even
     // reloads release first, which invites the allocator to hand back the same addresses.
     if (reload % 2 == 0) current.reset();
     auto next = std::make_unique<FZeroRomData>(parseFZeroRom(bytes));

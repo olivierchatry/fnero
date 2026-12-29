@@ -1,5 +1,5 @@
 #pragma once
-// Readback helpers for screenshots and image checks (--gfx-demo --screenshot).
+// Readback helpers for screenshots and image checks (--screenshot).
 //
 // Contract:
 // - downloadTexture() copies mip 0 / layer 0 (every slice of a 3D texture) to the CPU. It records a copy pass on

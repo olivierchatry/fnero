@@ -1,9 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// HALO_VERT of src/render/thrusters.ts.
 // Lens glow around each exit plane, drawn slightly toward the camera so the shroud never clips it.
-#define THRUSTER_VERTEX
-#include "thrusters.glsl"
+#include "common.glsl"
 CAMERA_BLOCK(VERT_UBO);
 MODEL_BLOCK;
 #define modelViewMatrix (viewMatrix * modelMatrix)

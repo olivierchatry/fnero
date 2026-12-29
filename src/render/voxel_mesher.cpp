@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/packing.hpp>
 #include <map>
+#include <numbers>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -17,46 +19,21 @@ namespace fnero {
 
 namespace {
 
-constexpr double PI = 3.141592653589793;
+constexpr double PI = std::numbers::pi;
 
-struct MeshAccumulator {
-  std::vector<float> positions;
-  std::vector<float> normals;
-  std::vector<float> colors;
-  std::vector<float> uvs;  // Task 12: deck texture coordinates
-  std::vector<uint32_t> indices;
-};
-
-// Corner i of the quad samples the deck texture at uv[i] (Task 12).
+// Corner i of the quad samples the deck texture at uv[i].
 using QuadUvs = std::array<std::array<double, 2>, 4>;
 
-void pushQuad(MeshAccumulator& acc, double x0, double y0, double z0, double x1, double y1, double z1, double x2,
-              double y2, double z2, double x3, double y3, double z3, double nx, double ny, double nz, double r,
-              double g, double b, const QuadUvs& uv) {
-  const uint32_t base = uint32_t(acc.positions.size() / 3);
-  acc.positions.insert(acc.positions.end(), {float(x0), float(y0), float(z0), float(x1), float(y1), float(z1),
-                                             float(x2), float(y2), float(z2), float(x3), float(y3), float(z3)});
-  for (int i = 0; i < 4; i++) acc.normals.insert(acc.normals.end(), {float(nx), float(ny), float(nz)});
-  for (int i = 0; i < 4; i++) acc.colors.insert(acc.colors.end(), {float(r), float(g), float(b)});
-  for (int i = 0; i < 4; i++) acc.uvs.insert(acc.uvs.end(), {float(uv[i][0]), float(uv[i][1])});
-  acc.indices.insert(acc.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
-}
-
-std::shared_ptr<const gfx::Geometry> buildBufferGeometry(const MeshAccumulator& acc) {
-  auto geo = std::make_shared<gfx::Geometry>();
-  const size_t n = acc.positions.size() / 3;
-  geo->positions.resize(n);
-  geo->normals.resize(n);
-  geo->colors.resize(n);
-  geo->uvs.resize(n);
-  for (size_t i = 0; i < n; i++) {
-    geo->positions[i] = {acc.positions[i * 3], acc.positions[i * 3 + 1], acc.positions[i * 3 + 2]};
-    geo->normals[i] = {acc.normals[i * 3], acc.normals[i * 3 + 1], acc.normals[i * 3 + 2]};
-    geo->colors[i] = {acc.colors[i * 3], acc.colors[i * 3 + 1], acc.colors[i * 3 + 2], 1.0f};
-    geo->uvs[i] = {acc.uvs[i * 2], acc.uvs[i * 2 + 1]};
+void pushQuad(gfx::Geometry& geo, const std::array<glm::dvec3, 4>& corners, const glm::vec3& normal, const glm::dvec3& color,
+              const QuadUvs& uv) {
+  const uint32_t base = uint32_t(geo.positions.size());
+  for (size_t i = 0; i < 4; i++) {
+    geo.positions.push_back(glm::vec3(corners[i]));
+    geo.normals.push_back(normal);
+    geo.colors.push_back(glm::vec4(glm::vec3(color), 1));
+    geo.uvs.push_back({float(uv[i][0]), float(uv[i][1])});
   }
-  geo->indices = acc.indices;
-  return geo;
+  geo.indices.insert(geo.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
 }
 
 /** Deterministic spatial hash for bumpy rough/dirt voxel height variation. */
@@ -70,9 +47,7 @@ double hash2d(double x, double y) {
 uint8_t toUint8(double v) { return uint8_t(toInt32(v) & 255); }
 
 glm::mat4 translation(double x, double y, double z) {
-  glm::dmat4 m(1.0);
-  m[3] = {x, y, z, 1};
-  return glm::mat4(m);
+  return glm::translate(glm::mat4(1.0f), glm::vec3(x, y, z));
 }
 
 std::shared_ptr<gfx::StandardMaterial> standard(uint32_t color, float roughness, float metalness) {
@@ -88,13 +63,11 @@ std::shared_ptr<const gfx::Geometry> box(float w, float h, float d) {
 }
 
 void addMesh(BuiltVoxelTrack& built, std::shared_ptr<const gfx::Geometry> geo,
-             std::shared_ptr<gfx::StandardMaterial> mat, const glm::mat4& matrixWorld, bool castShadow = false,
-             int32_t mine = -1) {
+             std::shared_ptr<gfx::StandardMaterial> mat, const glm::mat4& matrixWorld, int32_t mine = -1) {
   TrackMesh mesh;
   mesh.geometry = std::move(geo);
   mesh.material = std::move(mat);
   mesh.matrixWorld = matrixWorld;
-  mesh.castShadow = castShadow;
   mesh.mine = mine;
   built.meshes.push_back(std::move(mesh));
 }
@@ -104,14 +77,13 @@ struct MineParts {
   std::shared_ptr<gfx::StandardMaterial> bodyMat, coreMat, spikeMat;
 };
 
-// createVoxelMineProp(): a group at (wx, 0.05, wz). The TS builds fresh geometries and materials per
-// mine; they are identical and never animated, so the props share one set here.
+// The mines are identical and never animated, so they share one set of geometries and materials.
 void createVoxelMineProp(BuiltVoxelTrack& built, const MineParts& parts, double wx, double wz, int32_t mine) {
   const double gy = 0.05;
-  addMesh(built, parts.bodyGeo, parts.bodyMat, translation(wx, gy + 0.28, wz), false, mine);
-  addMesh(built, parts.coreGeo, parts.coreMat, translation(wx, gy + 0.72, wz), false, mine);
+  addMesh(built, parts.bodyGeo, parts.bodyMat, translation(wx, gy + 0.28, wz), mine);
+  addMesh(built, parts.coreGeo, parts.coreMat, translation(wx, gy + 0.72, wz), mine);
   for (const auto& [sx, sz] : std::array<std::array<double, 2>, 4>{{{-0.65, -0.65}, {0.65, -0.65}, {-0.65, 0.65}, {0.65, 0.65}}})
-    addMesh(built, parts.spikeGeo, parts.spikeMat, translation(wx + sx, gy + 0.55, wz + sz), false, mine);
+    addMesh(built, parts.spikeGeo, parts.spikeMat, translation(wx + sx, gy + 0.55, wz + sz), mine);
 }
 
 void addSupportPylons(const DecodedTrack& track, BuiltVoxelTrack& built) {
@@ -143,7 +115,7 @@ void addSupportPylons(const DecodedTrack& track, BuiltVoxelTrack& built) {
 BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
   BuiltVoxelTrack built;
 
-  // Task 12: one voxel per SNES pixel. The fine grid covers the bounds at N x N voxels per tile but
+  // One voxel per SNES pixel. The fine grid covers the bounds at N x N voxels per tile but
   // only stores the track tiles (a slot of N * N cells each); every other tile is empty.
   constexpr int32_t N = TRACK_VOXELS_PER_TILE;
   constexpr int32_t NN = N * N;
@@ -166,7 +138,7 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
     return slot < 0 ? -1 : int64_t(slot) * NN + (fz % N) * N + fx % N;
   };
 
-  // Per fine voxel: top and bottom heights, material bucket (0 = empty, 1 = matte track, 2 = glossy
+  // Per fine voxel: top and bottom heights, material bucket (1 = matte track, 2 = glossy
   // ice, 3 = dash glow, 4 = pit glow, 5 = rail glow) and the shape masks below.
   std::vector<float> topY(totalCells), botY(totalCells);
   std::vector<uint8_t> solid(totalCells);
@@ -175,6 +147,7 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
 
   // Track which mine clusters we've already spawned a 3D mine prop for
   std::unordered_set<int32_t> mineClusterSeen;
+  std::unordered_map<int32_t, int32_t> mines;  // by crater: what detonates together disappears together
   const MineParts mineParts{
       box(1.5f, 0.55f, 1.5f), box(0.75f, 0.45f, 0.75f), box(0.32f, 0.35f, 0.32f),
       standard(0x3b404d, 0.5f, 0.65f),
@@ -187,7 +160,7 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
       standard(0xccd3e0, 0.3f, 0.7f)};
 
   auto tileAt = [&](int32_t i) { return classifyTile(track.tiles[size_t(i)]); };
-  // TS reads undefined past the tileset: palette[NaN] is falsy, the quadrant falls back.
+  // -1 past the tileset.
   const auto palIndex = [&](int32_t tileId, int32_t px, int32_t py) -> int32_t {
     const size_t pixel = size_t(tileId) * 64 + size_t(py) * 8 + size_t(px);
     return pixel < track.tilesetPixels.size() ? track.tilesetPixels[pixel] & 0x7f : -1;
@@ -205,7 +178,7 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
   const std::array<int32_t, 3> background{mainColor(0x9a), mainColor(0x9e), mainColor(0x69)};
   const auto lightTile = [](int32_t tileId) { return tileId < 0x69 || (tileId > 0x69 && tileId < 0x99); };
 
-  // 1. Populate the fine voxel field from the ROM tilemap: the TS profile per tile, refined per pixel.
+  // 1. Populate the fine voxel field from the ROM tilemap: a profile per tile, refined per pixel.
   for (size_t slot = 0; slot < slotTile.size(); slot++) {
     const int32_t tx = slotTile[slot] & 1023, ty = slotTile[slot] >> 10;
     const int32_t rowOff = ty * 1024;
@@ -217,8 +190,8 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
     double rampDirY = 0;
     if (surface == SurfaceType::jump) {
       const NearestCheckpoint cp = findNearestCheckpoint(track.checkpoints, tx * 8 + 4, ty * 8 + 4, 0);
-      // Task 12: snapped to the 8 directions. Per voxel, a slightly oblique ramp would slide its step
-      // edges across each tile and restart them at the next (bricks); the TS's 2x2 cells hid that.
+      // Snapped to the 8 directions. Per voxel, a slightly oblique ramp would slide its step
+      // edges across each tile and restart them at the next (bricks).
       // The voxel centres put the ramp's levels exactly on rounding ties: drop the float noise of
       // sin/cos (cos(3 pi / 2) = -1.8e-16) so every row of the ramp rounds alike.
       const double rad = jsRound((cp.tangentAngle / double(0xc000)) * 8) * PI / 4;
@@ -264,7 +237,7 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
             break;
           }
           case SurfaceType::rough: {
-            // The TS's tile-aligned 3-level gravel, with the tile art's clods raised one step on it:
+            // Tile-aligned 3-level gravel, with the tile art's clods raised one step on it:
             // each 2x2 voxel group mostly (3 of 4) off the tile's main colour. Single pixels are the
             // art's dither, not clods.
             yTop = roughH > 0.68 ? 0.35 : roughH > 0.32 ? 0.12 : -0.05;
@@ -294,8 +267,7 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
             break;
           }
           case SurfaceType::jump: {
-            // Stepped 3D voxel ramp rising along local track direction: the TS ramp through the
-            // centres of its 2x2 cells, stepped per voxel in 4x as many, 4x lower steps.
+            // Stepped 3D voxel ramp rising along local track direction.
             const double stepProj = (2.0 * (sx + 0.5) / N - 1) * rampDirX + (2.0 * (sy + 0.5) / N - 1) * rampDirY;
             ramp = std::max(0.0, std::min(1.0, 0.5 + stepProj));
             yTop = 0.35 + jsRound(ramp * 12) * 0.095;
@@ -315,49 +287,17 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
 
     // Spawn 3D Voxel Land Mine prop (deduplicated per 2x2 mine tile cluster)
     if (surface == SurfaceType::mine) {
+      const auto [mine, first] = mines.try_emplace(mineCrater(tx, ty, tileId), int32_t(built.mineVisible.size()));
+      if (first) built.mineVisible.push_back(true);
+      built.mineObjects[ty * 1024 + tx] = mine->second;
       const int32_t clusterKey = ((ty >> 1) << 10) | (tx >> 1);
       if (mineClusterSeen.insert(clusterKey).second) {
-        const int32_t mine = int32_t(built.mineVisible.size());
-        built.mineVisible.push_back(true);
         const double wx = (tx + 0.5) * TILE_WORLD_SIZE;
         const double wz = (ty + 0.5) * TILE_WORLD_SIZE;
-        createVoxelMineProp(built, mineParts, wx, wz, mine);
-        // Register all tiles in the 2x2 neighborhood so detonation removes this prop cleanly
-        for (int32_t dy = -1; dy <= 1; dy++)
-          for (int32_t dx = -1; dx <= 1; dx++) built.mineObjects[((ty + dy) & 511) * 1024 + ((tx + dx) & 1023)] = mine;
+        createVoxelMineProp(built, mineParts, wx, wz, mine->second);
       }
     }
   }
-
-  // Chessboard distance (capped) of each marked voxel to the nearest unmarked one, in place: marked
-  // voxels start at `cap`, the rest at 0. Two raster passes over the track tiles.
-  const auto distance = [&](std::vector<uint8_t>& d, uint8_t cap) {
-    for (size_t i = 0; i < totalCells; i++) d[i] = d[i] ? cap : 0;
-    const auto get = [&](int32_t fx, int32_t fz) -> int32_t {
-      const int64_t i = cellAt(fx, fz);
-      return i < 0 ? 0 : d[size_t(i)];
-    };
-    for (const int pass : {0, 1}) {
-      const int32_t s = pass ? -1 : 1;
-      for (int32_t r = 0; r < gridH; r++) {
-        const int32_t fz = pass ? gridH - 1 - r : r;
-        for (int32_t c = 0; c < gridW; c++) {
-          const int32_t fx = pass ? gridW - 1 - c : c;
-          const int64_t i = cellAt(fx, fz);
-          if (i < 0) {
-            // Skip the rest of an empty tile.
-            const int32_t skip = pass ? fx % N : N - 1 - fx % N;
-            c += skip;
-            continue;
-          }
-          int32_t v = d[size_t(i)];
-          if (!v) continue;
-          v = std::min({v, get(fx - s, fz) + 1, get(fx - s, fz - s) + 1, get(fx, fz - s) + 1, get(fx + s, fz - s) + 1});
-          d[size_t(i)] = uint8_t(v);
-        }
-      }
-    }
-  };
 
   // Rail lights: the tile art draws each one as a disc of concentric colour rings, the discs often
   // touching. Each becomes a smooth glossy dome (built in 3B). Its centre is where the ring colours
@@ -402,7 +342,6 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
   // Energy lip: the inner rail's voxels touching the driving surface (8-neighbourhood, so the line
   // stays unbroken round the tile staircase) rise into one continuous glowing strip, a clean neon
   // edge that blooms instead of scattered pads. Below the hover height like the light domes.
-  std::vector<uint8_t> lip(totalCells);
   for (size_t slot = 0; slot < slotTile.size(); slot++) {
     if (classifyTile(track.tiles[size_t(slotTile[slot])]) != SurfaceType::rail_inner) continue;
     const int32_t tx = slotTile[slot] & 1023, ty = slotTile[slot] >> 10;
@@ -419,7 +358,6 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
           }
         if (!edge) continue;
         const size_t idx = slot * NN + size_t(sy) * N + sx;
-        lip[idx] = 1;
         solid[idx] = 6;
         topY[idx] = std::max(topY[idx], 0.3f);
       }
@@ -431,11 +369,11 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
     for (int32_t sy = 0; sy < N; sy++)
       for (int32_t sx = 0; sx < N; sx++) {
         const size_t idx = slot * NN + size_t(sy) * N + sx;
-        if (lip[idx]) continue;
+        if (solid[idx] == 6) continue;
         const int32_t fx = (tx - minTx) * N + sx, fz = (ty - minTy) * N + sy;
         for (int32_t d = 0; d < 9; d++) {
           const int64_t n = cellAt(fx + d % 3 - 1, fz + d / 3 - 1);
-          if (n >= 0 && lip[size_t(n)] == 1) {
+          if (n >= 0 && solid[size_t(n)] == 6) {
             solid[idx] = 5;
             break;
           }
@@ -444,15 +382,22 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
   }
 
   // Deck edges: the outermost two voxels along the void step down, a bevelled rim.
-  std::vector<uint8_t> rim(solid);
-  distance(rim, 3);
-  for (size_t i = 0; i < totalCells; i++)
-    if (rim[i] && rim[i] < 3) topY[i] -= float(0.08 * (3 - rim[i]));
-  rim = {};
+  for (size_t slot = 0; slot < slotTile.size(); slot++) {
+    const int32_t tileX = (slotTile[slot] & 1023) - minTx, tileZ = (slotTile[slot] >> 10) - minTy;
+    std::array<int32_t, NN> gap;  // voxels to the void, up to 3
+    gap.fill(3);
+    for (int32_t d = 0; d < 9; d++) {
+      const int32_t dx = d % 3 - 1, dz = d / 3 - 1;
+      if (cellAt((tileX + dx) * N, (tileZ + dz) * N) >= 0) continue;
+      const auto reach = [](int32_t way, int32_t at) { return way < 0 ? at + 1 : way > 0 ? N - at : 0; };
+      for (int32_t i = 0; i < NN; i++) gap[size_t(i)] = std::min(gap[size_t(i)], std::max(reach(dx, i % N), reach(dz, i / N)));
+    }
+    for (size_t i = 0; i < NN; i++)
+      if (gap[i] < 3) topY[slot * NN + i] -= float(0.08 * (3 - gap[i]));
+  }
 
-  // 1B. The deck colours: each track tile's 8x8 voxels (the tile's own pixels, tinted per surface as
-  // the TS tints its 2x2 quadrant averages; rails and hazard plates keep their designed colours and
-  // patterns) become one block of a shared atlas. The deck shader finds a voxel's colour through a
+  // 1B. The deck colours: each track tile's 8x8 voxels (the tile's own pixels, tinted per surface;
+  // rails and hazard plates have designed colours and patterns) become one block of a shared atlas. The deck shader finds a voxel's colour through a
   // per-tile index (BuiltVoxelTrack::deck).
   const auto pack = [](double r, double g, double b) {
     return uint32_t(toUint8(r)) | uint32_t(toUint8(g)) << 8 | uint32_t(toUint8(b)) << 16 | 0xff000000u;
@@ -492,7 +437,7 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
       for (int32_t sx = 0; sx < N; sx++) {
         const size_t idx = slot * NN + size_t(sy) * N + sx;
         const int32_t fx = (tx - minTx) * N + sx, fz = (ty - minTy) * N + sy;
-        const int32_t vx = fx * 2 / N, vz = fz * 2 / N;  // the TS's 2x2 cell
+        const int32_t vx = fx * 2 / N, vz = fz * 2 / N;  // a quarter of a tile
         const int32_t palIdx = palIndex(tileId, sx * 8 / N, sy * 8 / N);
         const RGB col = palIdx >= 0 ? track.palette[size_t(palIdx)] : RGB{80, 85, 95};
         double r = col.r;
@@ -522,7 +467,7 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
             break;
           }
           case SurfaceType::rail_inner: {
-            if (lip[idx]) {  // white-hot core of the energy lip
+            if (solid[idx] == 6) {  // white-hot core of the energy lip
               r = track.meta.venueId == 7 ? 215 : 205;
               g = 255;
               b = track.meta.venueId == 7 ? 160 : 255;
@@ -558,7 +503,7 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
             break;
           }
           case SurfaceType::pit: {
-            // The TS stripes run diagonally over its 2x2 cells; trace them per voxel.
+            // Diagonal stripes.
             const bool stripe = ((fx + fz) & (8 * N - 1)) < 2 * N;
             r = stripe ? 255 : 70;
             g = stripe ? 95 : 235;
@@ -587,9 +532,6 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
     }
     tileBlock[size_t(ty - minTy) * tilesW + (tx - minTx)] = blockId(block);
   }
-  dome = {};
-  lip = {};
-  rampFrac = {};
   // Half floats hold the block numbers exactly up to 2048 (a track uses a few hundred).
   if (blocks.size() > 2048) SDL_Log("voxel mesher: %zu deck blocks, the deck shader reads up to 2048", blocks.size());
 
@@ -634,7 +576,7 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
   // 2. Emit culled 3D voxel quads grouped by material bucket
   // 1 matte track / guardrails / dirt, 2 glossy ice / slip, 3 dash & jump emissive,
   // 4 pit lane emissive, 5 energy guardrail emissive, 6 guardrail energy lip
-  std::array<MeshAccumulator, 7> buckets;
+  std::array<gfx::Geometry, 7> buckets;
 
   const double originX = minTx * TILE_WORLD_SIZE;
   const double originZ = minTy * TILE_WORLD_SIZE;
@@ -645,11 +587,7 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
 
   auto getNeighborTop = [&](int32_t fx, int32_t fz) -> double {
     const int64_t ni = cellAt(fx, fz);
-    return ni >= 0 && solid[size_t(ni)] ? topY[size_t(ni)] : -999;
-  };
-  auto getNeighborBot = [&](int32_t fx, int32_t fz) -> double {
-    const int64_t ni = cellAt(fx, fz);
-    return ni >= 0 && solid[size_t(ni)] ? botY[size_t(ni)] : 999;
+    return ni >= 0 ? topY[size_t(ni)] : -999;
   };
 
   // AO level per voxel; the top faces merge over equal material, height and AO (the colours come
@@ -677,15 +615,11 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
 
   // 2A. True 2D Greedy Meshing for Top Faces (cuts triangle count ~6x-10x with identical crisp voxels!)
   std::vector<uint8_t> visited(totalCells);
-  for (int32_t fz = 0; fz < gridH; fz++) {
-    for (int32_t fx = 0; fx < gridW; fx++) {
-      const int64_t at = cellAt(fx, fz);
-      if (at < 0) {
-        fx += N - 1 - fx % N;
-        continue;
-      }
-      const size_t idx = size_t(at);
+  const auto topFaces = [&](int32_t fz, size_t slot) {  // of one row of voxels in a tile
+    for (int32_t sx = 0; sx < N; sx++) {
+      const size_t idx = slot * NN + size_t(fz % N) * N + sx;
       if (visited[idx]) continue;
+      const int32_t fx = ((slotTile[slot] & 1023) - minTx) * N + sx;
 
       int32_t runW = 1;
       for (;; runW++) {
@@ -704,7 +638,6 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
       for (int32_t dz = 0; dz < runH; dz++)
         for (int32_t dx = 0; dx < runW; dx++) visited[size_t(cellAt(fx + dx, fz + dz))] = 1;
 
-      MeshAccumulator& acc = buckets[solid[idx]];
       const double yt = topY[idx];
       const double x0 = originX + fx * s;
       const double x1 = x0 + runW * s;
@@ -713,16 +646,19 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
       const double u0 = double(fx) / N, u1 = double(fx + runW) / N;
       const double v0 = double(fz) / N, v1 = double(fz + runH) / N;
       const double ao = 1.0 - occlusion[idx] * 0.11;
-      pushQuad(acc, x0, yt, z1, x1, yt, z1, x1, yt, z0, x0, yt, z0, 0, 1, 0, ao, ao, ao,
+      pushQuad(buckets[solid[idx]], {{{x0, yt, z1}, {x1, yt, z1}, {x1, yt, z0}, {x0, yt, z0}}}, {0, 1, 0}, glm::dvec3(ao),
                {{{u0, v1}, {u1, v1}, {u1, v0}, {u0, v0}}});
-      fx += runW - 1;
     }
+  };
+  for (size_t from = 0, to; from < slotTile.size(); from = to) {  // the slots of each row of tiles
+    const int32_t ty = slotTile[from] >> 10;
+    for (to = from; to < slotTile.size() && slotTile[to] >> 10 == ty; to++) {}
+    for (int32_t sy = 0; sy < N; sy++)
+      for (size_t slot = from; slot < to; slot++) topFaces((ty - minTy) * N + sy, slot);
   }
-  visited = {};
-  occlusion = {};
 
   // 2B. Culled Side Faces (only emitted where adjacent voxel heights differ!), merged along each edge
-  // where the next voxel's face continues it (Task 12: textured faces join like the top faces do).
+  // where the next voxel's face continues it.
   struct Side {
     int32_t bucket;  // 0: none
     float yLow, yHigh;
@@ -737,14 +673,19 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
     int32_t dx, dz;
     double shade;
   };
-  // +x, -x, +z, -z with the TS shades.
+  // +x, -x, +z, -z, each with its shade.
   const std::array<Dir, 4> dirs{{{1, 0, 0.78}, {-1, 0, 0.72}, {0, 1, 0.85}, {0, -1, 0.65}}};
   for (const Dir& dir : dirs) {
     const bool alongZ = dir.dx != 0;  // ±x faces run along z
-    const int32_t lines = alongZ ? gridW : gridH, cells = alongZ ? gridH : gridW;
-    // Emit the run [first, last] of one kind of face on line `line`, in the TS vertex order.
+    // The track tiles as (row or column across the faces, place along it), in the order of the lines.
+    std::vector<std::array<int32_t, 2>> tiles;
+    for (const int32_t t : slotTile) {
+      const int32_t x = (t & 1023) - minTx, z = (t >> 10) - minTy;
+      tiles.push_back(alongZ ? std::array{x, z} : std::array{z, x});
+    }
+    std::sort(tiles.begin(), tiles.end());
+    // Emit the run [first, last] of one kind of face on line `line`.
     const auto emit = [&](int32_t line, int32_t first, int32_t last, const Side& q) {
-      MeshAccumulator& acc = buckets[size_t(q.bucket)];
       const double lo = (alongZ ? originZ : originX) + first * s, hi = (alongZ ? originZ : originX) + (last + 1) * s;
       double ax, az, bx, bz;
       if (alongZ) {
@@ -770,87 +711,80 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
           uv = {{{ua, across}, {ub, across}, {ub, across}, {ua, across}}};
         }
       }
-      pushQuad(acc, ax, q.yLow, az, bx, q.yLow, bz, bx, q.yHigh, bz, ax, q.yHigh, az, dir.dx, 0, dir.dz, q.r, q.g, q.b,
-               uv);
+      pushQuad(buckets[size_t(q.bucket)], {{{ax, q.yLow, az}, {bx, q.yLow, bz}, {bx, q.yHigh, bz}, {ax, q.yHigh, az}}},
+               {dir.dx, 0, dir.dz}, {q.r, q.g, q.b}, uv);
     };
-    for (int32_t line = 0; line < lines; line++) {
-      // Two kinds of face per voxel side: the wall above the neighbour and the underside below it.
-      std::array<Side, 2> run{};
-      std::array<int32_t, 2> runStart{};
-      const auto flush = [&](int32_t c, const std::array<Side, 2>& face) {
-        for (size_t k = 0; k < 2; k++) {
-          if (run[k].bucket && face[k].bucket && run[k].joins(face[k])) continue;
-          if (run[k].bucket) emit(line, runStart[k], c - 1, run[k]);
-          run[k] = face[k];
-          runStart[k] = c;
-        }
-      };
-      for (int32_t c = 0; c <= cells; c++) {
-        std::array<Side, 2> face{};
-        if (c < cells) {
-          const int32_t fx = alongZ ? line : c, fz = alongZ ? c : line;
-          const int64_t at = cellAt(fx, fz);
-          if (at < 0) {
-            // An empty tile: no faces up to its end.
+    for (size_t from = 0, to; from < tiles.size(); from = to) {
+      for (to = from; to < tiles.size() && tiles[to][0] == tiles[from][0]; to++) {}
+      for (int32_t line = tiles[from][0] * N; line < (tiles[from][0] + 1) * N; line++) {
+        // Two kinds of face per voxel side: the wall above the neighbour and the underside below it.
+        std::array<Side, 2> run{};
+        std::array<int32_t, 2> runStart{};
+        const auto flush = [&](int32_t c, const std::array<Side, 2>& face) {
+          if (!(run[0].bucket | run[1].bucket | face[0].bucket | face[1].bucket)) return;
+          for (size_t k = 0; k < 2; k++) {
+            if (run[k].bucket && face[k].bucket && run[k].joins(face[k])) continue;
+            if (run[k].bucket) emit(line, runStart[k], c - 1, run[k]);
+            run[k] = face[k];
+            runStart[k] = c;
+          }
+        };
+        int32_t end = 0;  // of the last tile
+        for (size_t k = from; k < to; k++) {
+          const int32_t start = tiles[k][1] * N;
+          if (start != end) flush(end, {});
+          end = start + N;
+          for (int32_t c = start; c < end; c++) {
+            std::array<Side, 2> face{};
+            const int32_t fx = alongZ ? line : c, fz = alongZ ? c : line;
+            const size_t idx = size_t(cellAt(fx, fz));
+            const int32_t matKind = solid[idx];
+            const double yt = topY[idx];
+            const double yb = botY[idx];
+            const int64_t beside = cellAt(fx + dir.dx, fz + dir.dz);
+            const double nbTop = beside < 0 ? -999 : topY[size_t(beside)], nbBot = beside < 0 ? 999 : botY[size_t(beside)];
+            if (nbTop < yt - 0.01) {
+              const double yLow = std::max(yb, nbTop == -999 ? yb : nbTop);
+              const bool isDeckEdge = yLow < -0.3 && yt <= 0.1;
+              const double shade = dir.shade;
+              face[0] = isDeckEdge ? Side{matKind, float(yLow), float(yt), 0.16 * shade, 0.19 * shade, 0.26 * shade, false}
+                                   : Side{matKind, float(yLow), float(yt), shade, shade, shade, true};
+            }
+            if (nbBot > yb + 0.01 && nbTop != -999)
+              face[1] = Side{matKind, float(yb), float(std::min(yt, nbBot)), 0.12, 0.14, 0.2, false};
             flush(c, face);
-            c += N - 1 - c % N;
-            continue;
-          }
-          const size_t idx = size_t(at);
-          const int32_t matKind = solid[idx];
-          const double yt = topY[idx];
-          const double yb = botY[idx];
-          const double nbTop = getNeighborTop(fx + dir.dx, fz + dir.dz);
-          const double nbBot = getNeighborBot(fx + dir.dx, fz + dir.dz);
-          if (nbTop < yt - 0.01) {
-            const double yLow = std::max(yb, nbTop == -999 ? yb : nbTop);
-            const bool isDeckEdge = yLow < -0.3 && yt <= 0.1;
-            const double shade = dir.shade;
-            face[0] = isDeckEdge ? Side{matKind, float(yLow), float(yt), 0.16 * shade, 0.19 * shade, 0.26 * shade, false}
-                                 : Side{matKind, float(yLow), float(yt), shade, shade, shade, true};
-          }
-          if (nbBot > yb + 0.01 && nbTop != -999) {
-            face[1] = Side{matKind, float(yb), float(std::min(yt, nbBot)), 0.12, 0.14, 0.2, false};
           }
         }
-        flush(c, face);
+        flush(end, {});
       }
     }
   }
 
   // 3. Create meshes for each material bucket
   // PBR road deck: semi-gloss composite that catches the venue IBL and lamp pools.
-  auto matteMat = standard(0xffffff, 0.55f, 0.3f);
-  matteMat->vertexColors = true;
-  auto iceMat = standard(0xffffff, 0.08f, 0.2f);  // MeshPhysicalMaterial
-  iceMat->vertexColors = true;
+  const auto deckMaterial = [](float roughness, float metalness, glm::vec3 emissive = glm::vec3(0), float intensity = 1) {
+    auto m = standard(0xffffff, roughness, metalness);
+    m->vertexColors = true;
+    m->emissive = emissive;
+    m->emissiveIntensity = intensity;
+    return m;
+  };
+  const glm::vec3 railGlow = gfx::hexColor(track.meta.venueId == 7 ? 0x7aff20 : 0x44ccff);
+  auto matteMat = deckMaterial(0.55f, 0.3f);
+  auto iceMat = deckMaterial(0.08f, 0.2f);
   iceMat->clearcoat = 1;
   iceMat->clearcoatRoughness = 0.03f;
-  auto dashMat = standard(0xffffff, 0.35f, 0.2f);
-  dashMat->vertexColors = true;
-  dashMat->emissive = gfx::hexColor(0xffe040);
-  dashMat->emissiveIntensity = 0.65f;
-  auto pitMat = standard(0xffffff, 0.3f, 0.25f);
-  pitMat->vertexColors = true;
-  pitMat->emissive = gfx::hexColor(0xff44cc);
-  pitMat->emissiveIntensity = 0.6f;
-  auto railGlowMat = standard(0xffffff, 0.35f, 0.35f);
-  railGlowMat->vertexColors = true;
-  railGlowMat->emissive = gfx::hexColor(track.meta.venueId == 7 ? 0x7aff20 : 0x44ccff);
-  railGlowMat->emissiveIntensity = 0.55f;
+  auto dashMat = deckMaterial(0.35f, 0.2f, gfx::hexColor(0xffe040), 0.65f);
+  auto pitMat = deckMaterial(0.3f, 0.25f, gfx::hexColor(0xff44cc), 0.6f);
+  auto railGlowMat = deckMaterial(0.35f, 0.35f, railGlow, 0.55f);
   // The energy lip: a steady white-hot core tinted with the rail colour, bright enough to bloom.
-  auto lipMat = standard(0xffffff, 0.3f, 0.2f);
-  lipMat->vertexColors = true;
-  lipMat->emissive = glm::mix(railGlowMat->emissive, glm::vec3(1.0f), 0.3f);
-  lipMat->emissiveIntensity = 3.0f;
-
+  auto lipMat = deckMaterial(0.3f, 0.2f, glm::mix(railGlow, glm::vec3(1.0f), 0.3f), 3.0f);
   const std::array<std::shared_ptr<gfx::StandardMaterial>, 7> matMap{nullptr, matteMat, iceMat,     dashMat,
                                                                      pitMat,  railGlowMat, lipMat};
   for (int key = 1; key <= 6; key++) {
-    const MeshAccumulator& acc = buckets[key];
-    if (acc.indices.empty()) continue;
+    if (buckets[key].indices.empty()) continue;
     TrackMesh mesh;
-    mesh.geometry = buildBufferGeometry(acc);
+    mesh.geometry = std::make_shared<gfx::Geometry>(std::move(buckets[key]));
     mesh.material = matMap[key];
     mesh.receiveShadow = true;
     mesh.castShadow = key == 1;
@@ -864,32 +798,32 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
   {
     constexpr int SEG = 16;  // with the rings, ~270 triangles a dome (simulation_render_test budget)
     constexpr double SQUASH = 0.4;  // height / radius
-    std::map<int32_t, MeshAccumulator> bands;
+    std::map<int32_t, gfx::Geometry> bands;
     for (const RailLight& light : railLights) {
       // Ring k spans radii [k, k + 1] round an even centre, [k - 0.5, k + 0.5] round an odd one.
       const auto edge = [&](double k) { return light.even ? k : std::max(0.0, k - 0.5); };
       const double radius = edge(double(light.rings.size())), a = radius * s, h = a * SQUASH;
       const double cx = originX + light.x * s, cz = originZ + light.z * s;
-      const auto vertex = [&](MeshAccumulator& acc, double rho, double phi) {
+      const auto vertex = [&](gfx::Geometry& acc, double rho, double phi) {
         const double c = std::cos(phi), sn = std::sin(phi), t = rho / radius;
         const double y = h * std::sqrt(std::max(0.0, 1 - t * t));
         // Ellipsoid normal: the gradient of (x^2 + z^2) / a^2 + y^2 / h^2.
         const glm::dvec3 n = glm::normalize(glm::dvec3(c * t / a, y / (h * h), sn * t / a));
-        acc.positions.insert(acc.positions.end(), {float(cx + c * rho * s), float(light.foot + y), float(cz + sn * rho * s)});
-        acc.normals.insert(acc.normals.end(), {float(n.x), float(n.y), float(n.z)});
-        acc.colors.insert(acc.colors.end(), {1.0f, 1.0f, 1.0f});
-        acc.uvs.insert(acc.uvs.end(), {-1.0f, -1.0f});
+        acc.positions.push_back(glm::vec3(cx + c * rho * s, light.foot + y, cz + sn * rho * s));
+        acc.normals.push_back(glm::vec3(n));
+        acc.colors.push_back(glm::vec4(1.0f));
+        acc.uvs.push_back(glm::vec2(-1.0f));
       };
       for (size_t k = 0; k < light.rings.size(); k++) {
         if (light.rings[k] < 0) continue;
-        MeshAccumulator& acc = bands[light.rings[k]];
+        gfx::Geometry& acc = bands[light.rings[k]];
         // The steep outer band gets a finer ring for a round silhouette.
         const int sub = k + 1 == light.rings.size() ? 2 : 1;
         for (int j = 0; j < sub; j++) {
           const double r0 = edge(k + double(j) / sub), r1 = edge(k + double(j + 1) / sub);
           for (int i = 0; i < SEG; i++) {
             const double p0 = 2 * PI * i / SEG, p1 = 2 * PI * (i + 1) / SEG;
-            const uint32_t base = uint32_t(acc.positions.size() / 3);
+            const uint32_t base = uint32_t(acc.positions.size());
             vertex(acc, r0, p0), vertex(acc, r1, p0), vertex(acc, r1, p1), vertex(acc, r0, p1);
             // Counter-clockwise from outside (x right, z toward the viewer, seen from above).
             acc.indices.insert(acc.indices.end(), {base, base + 2, base + 1});
@@ -907,7 +841,7 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
       mat->emissive = mat->color;
       mat->emissiveIntensity = 1.6f;
       TrackMesh mesh;
-      mesh.geometry = buildBufferGeometry(acc);
+      mesh.geometry = std::make_shared<gfx::Geometry>(std::move(acc));
       mesh.material = mat;
       mesh.receiveShadow = true;
       built.meshes.push_back(std::move(mesh));
@@ -928,12 +862,12 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
 // --- GPU ------------------------------------------------------------------------------------------
 
 VoxelTrackRenderer::VoxelTrackRenderer(gfx::Device& dev, const BuiltVoxelTrack& built) : built_(&built) {
-  // The upload below frees the deck copies, so a second renderer over the same track would upload an
-  // empty buffer and draw null geometry (codex final review, finding 15). Refuse before touching the GPU.
+  // The upload below frees the CPU copies, so a second renderer over the same track would upload an
+  // empty buffer and draw null geometry. Refuse before touching the GPU.
   bool consumed = built.deck.tilesWidth > 0 && built.deck.tiles.empty();
   for (const TrackMesh& m : built.meshes) consumed |= !m.geometry;
   if (consumed) throw std::logic_error("VoxelTrackRenderer: this BuiltVoxelTrack was already uploaded");
-  // Task 12: the deck voxels' colours (see BuiltVoxelTrack::deck and pbr.frag deckColor). Magnified,
+  // The deck voxels' colours (see BuiltVoxelTrack::deck and pbr.frag deckColor). Magnified,
   // each voxel stays a crisp square; minified, the mips average them instead of shimmering.
   auto& deck = built.deck;
   if (deck.tilesWidth > 0) {
@@ -954,7 +888,7 @@ VoxelTrackRenderer::VoxelTrackRenderer(gfx::Device& dev, const BuiltVoxelTrack& 
     deckTiles_->generateMipmaps();
     // The GPU has them now.
     deck.atlas = {};
-    deck.tiles = {};
+    deck.tiles = std::vector<uint16_t>();
     SDL_GPUSamplerCreateInfo info{};
     info.mag_filter = SDL_GPU_FILTER_NEAREST;
     info.min_filter = SDL_GPU_FILTER_LINEAR;
@@ -976,8 +910,7 @@ VoxelTrackRenderer::VoxelTrackRenderer(gfx::Device& dev, const BuiltVoxelTrack& 
   for (const TrackMesh& m : built.meshes) {
     if (!m.instances.empty()) {
       auto inst = std::make_unique<gfx::InstancedMesh>(dev, *m.geometry, uint32_t(m.instances.size()));
-      for (uint32_t i = 0; i < m.instances.size(); i++) inst->setMatrixAt(i, m.instances[i]);
-      inst->upload();
+      inst->upload(m.instances);
       instanced_.push_back(std::move(inst));
       meshes_.push_back(nullptr);
       continue;
@@ -987,8 +920,7 @@ VoxelTrackRenderer::VoxelTrackRenderer(gfx::Device& dev, const BuiltVoxelTrack& 
     meshes_.push_back(mesh);
     instanced_.push_back(nullptr);
   }
-  for (const TrackMesh& m : built.meshes)
-    if (m.deckMap) m.geometry.reset();
+  for (const TrackMesh& m : built.meshes) m.geometry.reset();
 }
 
 VoxelTrackRenderer::~VoxelTrackRenderer() {

@@ -1,7 +1,7 @@
 .DS_Store
 build*/
 /.deps/
-/rom/*.sfc
-/rom/*.smc
+*.sfc
+*.smc
 /exports/vox/
 .superpowers/

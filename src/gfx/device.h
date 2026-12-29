@@ -27,7 +27,7 @@
 namespace fnero::gfx {
 
 enum class Filter { nearest, linear };
-enum class Wrap { clamp, repeat, mirror };
+enum class Wrap { clamp, repeat };
 
 class Device {
  public:

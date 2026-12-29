@@ -1,9 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// NOZZLE_VERT of src/render/thrusters.ts.
 // Looking into the engine bell: a glowing tube traced behind the exit plane, not a flat disc.
-#define THRUSTER_VERTEX
-#include "thrusters.glsl"
+#include "common.glsl"
 CAMERA_BLOCK(VERT_UBO);
 MODEL_BLOCK;
 #define modelViewMatrix (viewMatrix * modelMatrix)

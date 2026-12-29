@@ -1,7 +1,6 @@
 #pragma once
 // Direct SNES LoROM parser for F-Zero (Europe).sfc (and compatible US/JP LoROM dumps), and for
 // BS F-Zero Grand Prix 2, the Satellaview game with its own machines and courses.
-// Port of src/rom/fzeroRomParser.ts.
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -27,26 +26,17 @@ enum class SurfaceType {
   magnet_left,
   magnet_right,
   drop_void,
-  void_,  // TS 'void' (C++ keyword)
+  void_,
 };
 
-enum class League { KNIGHT, QUEEN, KING, ACE };
 
 struct RGB {
   uint8_t r, g, b;
 };
 
-struct MachineGrades {
-  std::string body, boost, grip;
-};
-
 struct MachinePhysics {
   int32_t id;
   std::string name;
-  std::string pilot;
-  std::string number;
-  // Displayed specs (A-E grades matching SNES F-Zero manual)
-  MachineGrades grades;
   int32_t topSpeed;             // 16-bit top speed cap ($00:FA8F)
   int32_t slipSpeedThreshold;   // speed above which slip physics engages ($00:FA97)
   int32_t slipAngleThreshold;   // angle divergence (high byte, 0..96) for deeper slide ($00:FA7F)
@@ -82,12 +72,10 @@ struct Checkpoint {
 
 struct TrackMetadata {
   int32_t index;  // on this cartridge
-  League league;
   int32_t leagueIndex;
   int32_t trackInLeague;
   std::string name;
   int32_t venueId;  // the scenery; the cartridge's own venue slot is descriptor & 15
-  std::string venueName;
   int32_t variant;
   int32_t descriptor;
   int32_t paletteIndex;
@@ -96,10 +84,6 @@ struct TrackMetadata {
 
 struct TrackBounds {
   int32_t minTx, maxTx, minTy, maxTy;
-};
-
-struct MineTile {
-  int32_t tx, ty, tileId;
 };
 
 // One full turn of the two scrolling Mode 1 layers above the Mode 7 road.
@@ -121,7 +105,6 @@ struct DecodedTrack {
   int32_t startAngle;                  // 16-bit F-Zero units (0x3000 = East)
   std::vector<Checkpoint> checkpoints;     // closed circuit spline, SNES world pixels
   std::vector<Checkpoint> altCheckpoints;  // alternate branch (Mute City II, Silence, Fire Field)
-  std::vector<MineTile> mineTiles;
   std::shared_ptr<const RaceBackdrop> backdrop;  // optional on cartridges with a different map layout
 };
 
@@ -136,8 +119,6 @@ struct GhostRun {
 };
 
 struct FZeroRomData {
-  std::string title;
-  int32_t regionCode;
   bool isPal;
   bool satellaview;  // BS F-Zero Grand Prix 2
   // The race clock counts 1.5 hundredths per 60 Hz frame on the Satellaview, not 1.67.
@@ -169,35 +150,34 @@ struct FZeroRomData {
 
 struct TrackCatalogEntry {
   std::string_view name;
-  League league;
   int32_t leagueIndex;
   int32_t trackInLeague;
 };
 
 inline constexpr std::array<TrackCatalogEntry, 15> TRACK_CATALOG{{
-    {"MUTE CITY I", League::KNIGHT, 0, 0},
-    {"BIG BLUE", League::KNIGHT, 0, 1},
-    {"SAND OCEAN", League::KNIGHT, 0, 2},
-    {"DEATH WIND I", League::KNIGHT, 0, 3},
-    {"SILENCE", League::KNIGHT, 0, 4},
-    {"MUTE CITY II", League::QUEEN, 1, 0},
-    {"PORT TOWN I", League::QUEEN, 1, 1},
-    {"RED CANYON I", League::QUEEN, 1, 2},
-    {"WHITE LAND I", League::QUEEN, 1, 3},
-    {"WHITE LAND II", League::QUEEN, 1, 4},
-    {"MUTE CITY III", League::KING, 2, 0},
-    {"DEATH WIND II", League::KING, 2, 1},
-    {"PORT TOWN II", League::KING, 2, 2},
-    {"RED CANYON II", League::KING, 2, 3},
-    {"FIRE FIELD", League::KING, 2, 4},
+    {"MUTE CITY I", 0, 0},
+    {"BIG BLUE", 0, 1},
+    {"SAND OCEAN", 0, 2},
+    {"DEATH WIND I", 0, 3},
+    {"SILENCE", 0, 4},
+    {"MUTE CITY II", 1, 0},
+    {"PORT TOWN I", 1, 1},
+    {"RED CANYON I", 1, 2},
+    {"WHITE LAND I", 1, 3},
+    {"WHITE LAND II", 1, 4},
+    {"MUTE CITY III", 2, 0},
+    {"DEATH WIND II", 2, 1},
+    {"PORT TOWN II", 2, 2},
+    {"RED CANYON II", 2, 3},
+    {"FIRE FIELD", 2, 4},
 }};
 
 inline constexpr std::array<TrackCatalogEntry, 5> BS_TRACK_CATALOG{{
-    {"MUTE CITY IV", League::ACE, 0, 0},
-    {"BIG BLUE II", League::ACE, 0, 1},
-    {"SAND STORM I", League::ACE, 0, 2},
-    {"SILENCE II", League::ACE, 0, 3},
-    {"SAND STORM II", League::ACE, 0, 4},
+    {"MUTE CITY IV", 0, 0},
+    {"BIG BLUE II", 0, 1},
+    {"SAND STORM I", 0, 2},
+    {"SILENCE II", 0, 3},
+    {"SAND STORM II", 0, 4},
 }};
 
 inline constexpr std::array<std::string_view, 9> VENUE_NAMES{
@@ -210,7 +190,7 @@ SurfaceType classifyTile(int32_t tileId);
 bool isTrackSurface(SurfaceType surface);
 RGB bgr555ToRgb(int32_t word);
 
-// Throws std::runtime_error on an invalid ROM. C++ only (ROM hardening): any byte buffer either
+// Throws std::runtime_error on an invalid ROM: any byte buffer either
 // parses or throws; decodeTrack() and the hull builders (rom/machine_hulls.h) throw too, so a
 // loader should decode every course and build every hull before it trusts a new ROM.
 FZeroRomData parseFZeroRom(std::span<const uint8_t> rawInput);

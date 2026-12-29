@@ -1,4 +1,4 @@
-// Port of tests/audio.test.ts, against the native SpcPlayer (no wasm, no audio device).
+// The sound driver and the queue that feeds it, without an audio device.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -82,7 +82,7 @@ TEST_CASE("audio: loads the PAL course selections and plays stereo sound from th
   CHECK((rom.rawRom == bytes));
 }
 
-TEST_CASE("audio: responds to engine and impact commands and outputs silence on pause") {
+TEST_CASE("audio: responds to engine and impact commands") {
   auto player = std::make_unique<SpcPlayer>(44100);
   const auto prog = program(audioRom().trackList[0]);
   std::vector<float> l(22050), r(l.size());
@@ -96,12 +96,6 @@ TEST_CASE("audio: responds to engine and impact commands and outputs silence on 
   const Signature driving = render({6, engine, 0, 0});
   CHECK((driving != silentEngine));
   CHECK((render({6, engine, 3, 0}) != driving));
-  player->message({AudioMessage::Type::pause, nullptr, {}, true});
-  player->fill(l, r);
-  CHECK_FALSE((std::any_of(l.begin(), l.end(), nonZero) || std::any_of(r.begin(), r.end(), nonZero)));
-  player->message({AudioMessage::Type::pause, nullptr, {}, false});
-  player->fill(l, r);
-  CHECK((std::any_of(l.begin(), l.end(), nonZero) && std::any_of(r.begin(), r.end(), nonZero)));
 }
 
 // The device buffer makes the callback render many quanta in one burst, so two ticks'
@@ -139,26 +133,23 @@ TEST_CASE("audio: queued port writes all reach the SPC") {
   }
 }
 
-// C++ only (codex final review, finding 4): a port write to a chip that never booted a program
-// used to spin the SPC forever, and a failed load left the previous program resumable.
+// A port write to a chip that never booted a program
+// used to spin the SPC forever.
 TEST_CASE("audio: an unloaded player ignores port writes and stays silent until a load") {
   const auto prog = program(audioRom().trackList[0]);
   std::vector<float> l(4800), r(l.size());
   const auto silent = [&] { return !std::any_of(l.begin(), l.end(), nonZero) && !std::any_of(r.begin(), r.end(), nonZero); };
-  // Failure before the first load: pause, then the menu selection (this call used to hang).
+  // Failure before the first load, then the menu selection (this call used to hang).
   auto player = std::make_unique<SpcPlayer>(48000);
-  player->message({AudioMessage::Type::unload, nullptr, {}, true});
-  player->message({AudioMessage::Type::pause, nullptr, {}, true});
+  player->message({AudioMessage::Type::unload});
   player->message({AudioMessage::Type::ports, nullptr, {4, 0x40, 0, 0}});
-  player->message({AudioMessage::Type::pause, nullptr, {}, false});
   player->fill(l, r);
   CHECK(silent());
-  // Failure after valid playback: the previous program can no longer be resumed.
+  // Failure after valid playback: the previous program stops for good.
   player->message({AudioMessage::Type::load, prog, {6, 0x9c, 0, 0}});
   player->fill(l, r);
   CHECK_FALSE(silent());
-  player->message({AudioMessage::Type::unload, nullptr, {}, true});
-  player->message({AudioMessage::Type::pause, nullptr, {}, false});
+  player->message({AudioMessage::Type::unload});
   player->message({AudioMessage::Type::ports, nullptr, {6, 0x9c, 3, 0}});
   player->fill(l, r);
   CHECK(silent());
@@ -168,9 +159,9 @@ TEST_CASE("audio: an unloaded player ignores port writes and stays silent until 
   CHECK_FALSE(silent());
 }
 
-// C++ only (codex final review, finding 8): with the device stalled, the 128-slot ring fills up.
-// A later load, pause or resume must still arrive, without another input change.
-TEST_CASE("audio: a full ring never loses a track switch or a pause") {
+// With the device stalled, the 128-slot ring fills up.
+// A later load or unload must still arrive, without another input change.
+TEST_CASE("audio: a full ring never loses a track switch or an unload") {
   const FZeroRomData& rom = audioRom();
   const auto first = program(rom.trackList[0]), second = program(rom.trackList[1]);
   using Packet = FZeroAudioEngine::Packet;
@@ -201,23 +192,25 @@ TEST_CASE("audio: a full ring never loses a track switch or a pause") {
   CHECK(nonSilent(out));
   CHECK((out == expected));
 
-  // Pause and resume behind a full ring of cues: both arrive, in order.
+  // Unload and load behind a full ring of cues: both arrive, in order.
   output->send({{AudioMessage::Type::load, first, {6, 0x9c, 0, 0}}});
   output->render(settle);
-  for (int i = 0; i < 300; i++) output->send(ports({6, 0x80 | (i & 0x3f), 0, 0}));
-  output->send({{AudioMessage::Type::pause, nullptr, {}, true}});
-  CHECK(output->backlog.size() <= FZeroAudioEngine::Output::MAX_BACKLOG);
-  CHECK(output->backlog.back().message.type == AudioMessage::Type::pause);
-  // Drain: every cue holds the ports for 16 ms, so give it the time, flushing once per "frame".
-  std::vector<float> chunk(1600 * 2);
-  for (int frame = 0; frame < 600; frame++) {
-    output->flush();
-    output->render(chunk);
+  output->send({{AudioMessage::Type::load, second, {6, 0x9c, 0, 0}}});
+  for (int i = 0; i < 1000; i++) {  // as write() and click() send them
+    Packet cue = ports({6, 0x80 | (i & 0x3f), 0, 0});
+    (i % 9 ? cue.cancelRelease : cue.menuRelease) = true;
+    output->send(cue);
   }
-  CHECK(output->backlog.empty());
+  CHECK(output->backlog.size() == FZeroAudioEngine::Output::MAX_BACKLOG);
+  CHECK(output->backlog.back().message.ports[1] == (0x80 | (999 & 0x3f)));
+  output->send({{AudioMessage::Type::unload}});
+  CHECK(output->backlog.size() == 1);
+  output->render(std::span(out).first(256));
+  output->flush();
+  output->render(out);
   output->render(out);
   CHECK_FALSE(nonSilent(out));
-  output->send({{AudioMessage::Type::pause, nullptr, {}, false}});
+  output->send({{AudioMessage::Type::load, first, {6, 0x9c, 0, 0}}});
   output->render(out);
   CHECK(nonSilent(out));
 }

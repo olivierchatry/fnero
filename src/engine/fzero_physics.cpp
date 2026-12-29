@@ -17,7 +17,7 @@ constexpr double PI = std::numbers::pi;  // Math.PI
 double sq(double v) { return v * v; }  // `v ** 2`
 
 void pushEvent(std::vector<RaceEvent>& events, RaceEventType type, const RacerState& r, double z) {
-  events.push_back(RaceEvent{type, r.x, r.y, z, r.id, {}, {}, {}});
+  events.push_back(RaceEvent{type, r.x, r.y, z, r.id});
 }
 
 }  // namespace
@@ -43,6 +43,11 @@ double signedAngleDiff16(double target, double current) {
 }
 
 double fzeroAngleToRadians(double angle16) { return (wrapAngle16(angle16) / ANGLE_CIRCLE) * PI * 2; }
+
+int32_t mineCrater(int32_t tx, int32_t ty, int32_t tileId) {
+  const int32_t left = (tx & ~1) - (tileId & 1) * 2, top = (ty & ~1) - (tileId & 2);
+  return (top & 511) * 1024 + (left & 1023);
+}
 
 int32_t vectorToFZeroAngle(double dx, double dy) {
   // angle 0 = (0, -1), angle 0x3000 = (+1, 0), clockwise
@@ -76,23 +81,22 @@ NearestCheckpoint findNearestCheckpoint(const std::vector<Checkpoint>& checkpoin
   // search origin while iterating used to skip points on hairpins. A fraction
   // belongs to its segment, even when the far endpoint is the closest point.
   int32_t segment = 0;
-  double projT = 0, bestDistSq = std::numeric_limits<double>::infinity();
+  double bestDistSq = std::numeric_limits<double>::infinity();
   const auto consider = [&](int32_t index) {
     const Checkpoint& a = checkpoints[index];
     const Checkpoint& b = checkpoints[(index + 1) % n];
     const int32_t dx = b.x - a.x, dy = b.y - a.y;
-    const int64_t lengthSq = int64_t(dx) * dx + int64_t(dy) * dy;  // exact, as the TS double is
+    const int64_t lengthSq = int64_t(dx) * dx + int64_t(dy) * dy;
     if (!lengthSq) return;
     const double rx = x - a.x, ry = y - a.y;
     const double t = std::max(0.0, std::min(1.0, (rx * dx + ry * dy) / lengthSq));
     const double distance = sq(rx - dx * t) + sq(ry - dy * t);
     if (distance < bestDistSq || (distance == bestDistSq && t == 0)) {
       segment = index;
-      projT = t;
       bestDistSq = distance;
     }
   };
-  // C++ only: a positive remainder, so a short course never indexes -1 (same index for n >= 3).
+  // A positive remainder, so a short course never indexes -1 (same index for n >= 3).
   for (int32_t offset = -3; offset <= 3; offset++) consider((((hintIndex + offset) % n) + n) % n);
   if (bestDistSq > 200 * 200) {
     for (int32_t i = 0; i < n; i++) consider(i);
@@ -102,7 +106,7 @@ NearestCheckpoint findNearestCheckpoint(const std::vector<Checkpoint>& checkpoin
   const int32_t dx = b.x - a.x, dy = b.y - a.y;
   const double length = jsHypot(dx, dy);
   const double signedCross = ((y - a.y) * dx - (x - a.x) * dy) / (length != 0 ? length : 1);
-  return {segment, vectorToFZeroAngle(dx, dy), bestDistSq, signedCross, projT};
+  return {segment, vectorToFZeroAngle(dx, dy), signedCross};
 }
 
 SurfaceSample sampleTrackSurface(const DecodedTrack& track, const DetonatedMines& detonatedMines, double x, double y) {
@@ -208,11 +212,10 @@ void stepPlayerPhysics(RacerState& racer, const PlayerInput& input, const FZeroR
     const int32_t tileKey = sample.ty * 1024 + sample.tx;
     // $A389 replaces four 2x2 blocks with the crater at $A379. Keep
     // these per race so a rail rebound into a mine never edits the track cache.
-    const int32_t left = (sample.tx & ~1) - (sample.tileId & 1) * 2;
-    const int32_t top = (sample.ty & ~1) - (sample.tileId & 2);
+    const int32_t crater = mineCrater(sample.tx, sample.ty, sample.tileId);
     for (int32_t dy = 0; dy < 4; dy++) {
       for (int32_t dx = 0; dx < 4; dx++) {
-        const int32_t key = ((top + dy) & 511) * 1024 + ((left + dx) & 1023);
+        const int32_t key = ((crater / 1024 + dy) & 511) * 1024 + ((crater + dx) & 1023);
         const int32_t offset = (dy >> 1) * 8 + (dx >> 1) * 4 + (dx & 1) * 2 + (dy & 1);
         detonatedMines[key] = rom.rawRom[0x2379 + offset];
       }
@@ -231,7 +234,7 @@ void stepPlayerPhysics(RacerState& racer, const PlayerInput& input, const FZeroR
     const int32_t kickDir = rom.rawRom[0x1e61 + index] & 0x80 ? -1 : 1;
     racer.spinVel = kickDir * (racer.isSpinning ? 0x100 : 0x200);
     racer.moveAngle = wrapAngle16(racer.moveAngle + kickDir * 0x1400);
-    RaceEvent e{RaceEventType::mine_explode, racer.x, racer.y, racer.z, racer.id, {}, {}, {}};
+    RaceEvent e{RaceEventType::mine_explode, racer.x, racer.y, racer.z, racer.id};
     e.tileKey = tileKey;
     events.push_back(e);
     if (racer.energy < 0) {
@@ -455,7 +458,6 @@ void stepPlayerPhysics(RacerState& racer, const PlayerInput& input, const FZeroR
     if (racer.speed >= 0x0200) {
       racer.speed -= 0x0080;  // exact takeoff momentum cost ($00:9C1F)
     }
-    pushEvent(events, RaceEventType::jump_launch, racer, racer.z);
   }
 
   if (racer.airborne) {
@@ -619,14 +621,6 @@ void updateCheckpointAndLap(RacerState& racer, const DecodedTrack& track, std::v
       pushEvent(events, RaceEventType::race_finish, racer, racer.z);
     }
   }
-
-  // Monotonic race progress score for exact live standings
-  // Note: at start line (before moving forward), checkpointIndex might sit at n-1; keep lap 1 starting near 0
-  double normalizedCkpt = (newIdx + 1) % n + info.projT;
-  if (racer.lap == 1 && !racer.lastPassedHalfway && normalizedCkpt > n * 0.85) {
-    normalizedCkpt -= n;
-  }
-  racer.progressScore = (racer.lap - 1) * n + normalizedCkpt;
 }
 
 }  // namespace fnero

@@ -1,5 +1,4 @@
 #pragma once
-// Port of src/engine/fzeroRace.ts.
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -53,8 +52,6 @@ struct RaceSession {
   const GhostRun* ghost = nullptr;
   GhostRun recording;
   int32_t raceTicks = 0;  // since the green light, counted for the ghost
-  /** Latest frame events (drained by renderer/audio each step) */
-  std::vector<RaceEvent> events;
   /** Fixed simulation rate (60 or 50), selected from the cartridge region by default. */
   int32_t tickRateHz = 60;
 
@@ -71,7 +68,7 @@ RaceSession createRaceSession(const FZeroRomData& rom, int32_t trackIndex, int32
                               Difficulty difficulty, std::optional<int32_t> tickRateHz = std::nullopt,
                               bool practiceRival = true, std::optional<int32_t> rivalMachine = std::nullopt);
 
-/** Step entire race simulation by 1 deterministic SNES tick. Returns (a copy of) session.events. */
+/** Step entire race simulation by 1 deterministic SNES tick. Returns its events. */
 std::vector<RaceEvent> stepRaceSession(RaceSession& session, const PlayerInput& playerInput);
 
 std::vector<RaceEvent> resolveCarCollisionsForTest(RaceSession& session);
