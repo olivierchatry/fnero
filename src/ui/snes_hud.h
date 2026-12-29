@@ -30,6 +30,7 @@ struct SnesHudView {
   int spares = -1;  // -1 hides the spare machines
   int machine = 0;
   int boostCharges = 0;
+  double recordSec = 0;  // Satellaview practice: the best race or the ghost's, in place of score and rank
   std::string banner;  // announcements in the menu font; READY and GO!! come from the session
 };
 
@@ -38,6 +39,9 @@ void drawSnesHud(SnesCanvas& c, const FZeroRomData& rom, const SnesHudView& v, c
 // The race sprite font, 8x16: A-H K-P R-W Y, digits, ' " ( ) ? . - ! and ^ for the small cutoff triangle.
 // The cartridge has no J Q X Z - or !: those are drawn in its style (snes_hud.cpp kExtraGlyphs).
 void raceText(SnesCanvas& c, std::span<const uint8_t> rom, int x, int y, std::string_view s, const SnesPalette& p);
+
+// BS F-Zero Grand Prix 2's COURSE SELECT, over the course: its name, and its outline at the bottom left.
+void drawSnesCourseSelect(SnesCanvas& c, const FZeroRomData& rom, int track, double nowSec);
 
 // The pause question: GIVE UP ? with YES / NO, the brackets blinking round the choice.
 void drawSnesPause(SnesCanvas& c, const FZeroRomData& rom, bool yes, double nowSec);

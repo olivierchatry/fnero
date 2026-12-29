@@ -73,6 +73,7 @@ struct RacerState {
   int32_t id = 0;
   bool isPlayer = false;
   bool isHeroRival = false;
+  bool isGhost = false;  // replays a recorded run (RaceSession::ghost): no driver, no rank, no contact
   int32_t machineIndex = 0;  // 0=Falcon, 1=Goose, 2=Fox, 3=Stingray
   int32_t paletteIndex = 0;  // 0..7 in ROM spritePalettes
   std::string name;

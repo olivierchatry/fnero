@@ -1,5 +1,8 @@
 #include "game/rom_source.h"
 
+#include <filesystem>
+#include <set>
+
 namespace fnero {
 
 namespace {
@@ -18,6 +21,26 @@ std::vector<RomCandidate> romCandidates(const std::string& cliPath, const char* 
   if (!basePath.empty()) out.push_back({basePath + BUNDLED_ROM, "EUROPE PAL", false});
   if (!buildDefault.empty()) out.push_back({buildDefault, "EUROPE PAL", false});
   return out;
+}
+
+std::vector<std::string> romFolders(const std::string& basePath, const std::string& buildDefault) {
+  std::vector<std::string> out;
+  for (const RomCandidate& c : romCandidates("", nullptr, basePath, buildDefault))
+    out.push_back(std::filesystem::path(c.path).parent_path().string());
+  return out;
+}
+
+std::vector<std::string> romFiles(const std::vector<std::string>& folders) {
+  std::set<std::string> found;  // the same folder can be listed twice
+  for (const std::string& folder : folders) try {
+      for (const auto& entry : std::filesystem::directory_iterator(std::filesystem::canonical(folder))) {
+        const std::string ext = entry.path().extension().string();
+        if (entry.is_regular_file() && (ext == ".sfc" || ext == ".smc" || ext == ".SFC" || ext == ".SMC"))
+          found.insert(entry.path().string());
+      }
+    } catch (const std::exception&) {  // no such folder, or a name this system cannot spell
+    }
+  return {found.begin(), found.end()};
 }
 
 void* RomDialogInbox::makeToken(const std::shared_ptr<RomDialogInbox>& inbox) {

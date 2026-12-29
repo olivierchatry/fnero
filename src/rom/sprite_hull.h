@@ -38,7 +38,8 @@ struct Hull : VoxelGrid {
   mutable std::shared_ptr<const void> fineMeshes;              // render-side cache (Task 12, voxel_machines)
 };
 
-// `sprites` is the result of decodeMachineSprites for this machine.
+// `sprites` is the result of decodeMachineSprites for this machine. Machines 4..7 are the four of
+// BS F-Zero Grand Prix 2.
 // Task 12 (C++ only): `resolution` > 1 sculpts the same model on a grid `resolution` times finer
 // per axis (unit / resolution), sampling the sprite views at sub-pixel steps. Grid, rudders and
 // jets are exact multiples of the resolution-1 hull, so hinges and jets keep their world positions.

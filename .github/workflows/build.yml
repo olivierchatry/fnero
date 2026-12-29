@@ -59,7 +59,7 @@ jobs:
       - name: Test
         run: build/fnero_tests -tc="$FILTER"
         env:
-          FILTER: "*V8 bit for bit,*ECMAScript*,*speedometer*,*race times*,*best lap*,*best-lap*,writePng*,*impact particles*,*jet trails*,looks for the ROM*,the file dialog*,*panorama seam*,*violet dithering*,*dust columns*,*rolls up behind the wings*,wreck:*"
+          FILTER: "*V8 bit for bit,*ECMAScript*,*speedometer*,*race times*,*best lap*,*best-lap*,writePng*,*impact particles*,*jet trails*,looks for the ROM*,the file dialog*,*panorama seam*,*violet dithering*,*dust columns*,*rolls up behind the wings*,wreck:*,a saved ghost run*,satellaview: the practice menu*"
 
       - name: Package
         run: |
@@ -96,6 +96,8 @@ jobs:
             Download the zip for your system and unzip it.
 
             **You need your own F-Zero cartridge file (ROM).** It is not included. The European version is the one the game is tested with. Drop the file onto the game window or use **Load ROM** in the menu. To skip that step next time, save it as `rom/F-Zero (Europe).sfc` next to the game.
+
+            **BS F-Zero Grand Prix 2** works too, with your own copy: put it in the same `rom` folder and press `Tab` on the title screen to switch games.
 
             - **Windows** (x64): run `fnero.exe`. If SmartScreen stops it, choose *More info*, then *Run anyway*.
             - **macOS** (Apple silicon, 13.3 or later): the game is not signed by Apple, so macOS blocks it at first. In Terminal, run `xattr -dr com.apple.quarantine fnero` in the folder you unzipped it to, then `fnero/fnero`.

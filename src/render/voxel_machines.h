@@ -70,6 +70,7 @@ struct VoxelHovercraftRig {
   double fineVoxelSize = 0;  // world size of one fine voxel (body scale included)
   bool fineDetail = true;
   bool pinFine = false;  // the scene's player: always the fine hull, at any resolution
+  bool ghost = false;    // half transparent, without a sun shadow
 
   /** One thruster assembly per ROM jet (nozzle, flame, halo). */
   const std::vector<ThrusterJet>& flames() const { return thrusters.jets; }
@@ -119,6 +120,9 @@ class MachineRenderer {
   // Skips invisible rigs.
   void drawOpaque(gfx::Pass& pass, const gfx::RenderTarget& target, gfx::MeshRenderer& renderer,
                   const VoxelHovercraftRig& rig) const;
+  // The same meshes half transparent, over the finished opaque scene: the practice ghost (rig.ghost).
+  void drawGhost(gfx::Pass& pass, const gfx::RenderTarget& target, gfx::MeshRenderer& renderer,
+                 const VoxelHovercraftRig& rig) const;
   void drawShadowCaster(gfx::Pass& pass, const gfx::RenderTarget& shadowTarget, gfx::MeshRenderer& renderer,
                         const VoxelHovercraftRig& rig) const;
   // Transparent meshes of all rigs like three's transparent list: renderOrder (contact shadow 0,
@@ -131,6 +135,10 @@ class MachineRenderer {
                        const std::function<void()>& sceneTransparent = {}) const;
 
  private:
+  // opacity 1 draws opaque.
+  void drawBody(gfx::Pass& pass, const gfx::RenderTarget& target, gfx::MeshRenderer& renderer,
+                const VoxelHovercraftRig& rig, float opacity) const;
+
   gfx::Device* dev_ = nullptr;
   ThrusterRenderer thrusters_;
   gfx::Texture petalGlow_;  // emissive map: 0 on the petals' outside, 1 down in the throat

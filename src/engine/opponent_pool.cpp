@@ -17,7 +17,8 @@ int32_t wrapIndex(int32_t gate, int32_t n) { return ((gate % n) + n) % n; }
 }  // namespace
 
 OpponentPool::OpponentPool(std::vector<RacerState>& racers) {
-  for (RacerState& r : racers) order.push_back(&r);
+  for (RacerState& r : racers)
+    if (!r.isGhost) order.push_back(&r);
   std::stable_sort(order.begin(), order.end(), [](const RacerState* a, const RacerState* b) { return a->rank < b->rank; });
 }
 
@@ -219,7 +220,7 @@ PlayerCourse& OpponentPool::step(RaceSession& s, std::vector<RaceEvent>& events,
   // In the cartridge the controllers run before recycling, and movement
   // follows it. A newly placed slot gets neither a second step nor a hit.
   for (RacerState& r : s.racers) {
-    if (!r.isPlayer && !r.aiPending) s.drivers.at(r.id).prepare(r, s, events, dt);
+    if (!r.isPlayer && !r.isGhost && !r.aiPending) s.drivers.at(r.id).prepare(r, s, events, dt);
   }
   const std::optional<Placement> placing = pending;
   if (placing) {
@@ -229,7 +230,7 @@ PlayerCourse& OpponentPool::step(RaceSession& s, std::vector<RaceEvent>& events,
     chooseSlot(s);
   }
   for (RacerState& r : s.racers) {
-    if (r.isPlayer || r.aiPending || (placing && &r == placing->slot)) continue;
+    if (r.isPlayer || r.isGhost || r.aiPending || (placing && &r == placing->slot)) continue;
     s.drivers.at(r.id).move(r, s);
   }
   return route;

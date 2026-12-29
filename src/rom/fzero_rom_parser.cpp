@@ -19,6 +19,13 @@ constexpr MachineInfo MACHINE_INFO[4] = {
     {"GOLDEN FOX", "DR. STEWART", "03", "D", "A", "D"},
     {"FIRE STINGRAY", "SAMURAI GOROH", "05", "B", "D", "A"},
 };
+// The Satellaview game names no pilots and grades nothing.
+constexpr MachineInfo BS_MACHINE_INFO[4] = {
+    {"BLUE THUNDER", "", "", "", "", ""},
+    {"GREEN AMAZONE", "", "", "", "", ""},
+    {"LUNA BOMBER", "", "", "", "", ""},
+    {"FIRE SCORPION", "", "", "", "", ""},
+};
 
 using Rom = std::span<const uint8_t>;
 
@@ -56,6 +63,75 @@ std::string readTitle(Rom rom) {
   return title.substr(first, title.find_last_not_of(space) - first + 1);
 }
 
+// BS F-Zero Grand Prix 2, by its course list at $02:E000. Some dumps have a blank title or the
+// region byte of a PAL cartridge.
+constexpr size_t BS_COURSES = 0x16000, BS_DESCRIPTORS = 0x1602c;
+bool isSatellaview(Rom rom) {
+  constexpr uint8_t pointers[10] = {0x8d, 0xe7, 0x0f, 0xe6, 0x42, 0xe0, 0xc8, 0xe3, 0x1a, 0xe2};
+  constexpr uint8_t descriptors[5] = {0xc7, 0xe0, 0xc6, 0xe1, 0xe3};
+  return std::equal(std::begin(pointers), std::end(pointers), rom.begin() + BS_COURSES) &&
+         std::equal(std::begin(descriptors), std::end(descriptors), rom.begin() + BS_DESCRIPTORS);
+}
+
+// It runs the same program assembled at other addresses. Copy its tables to where the European
+// cartridge has them, so that every reader of rawRom knows one layout.
+void relocateTables(std::vector<uint8_t>& rom) {
+  struct Table {
+    size_t eu, bs, length;
+  };
+  constexpr Table tables[] = {
+      {0x0125e, 0x00fff, 4},      // $00:925E gravity
+      {0x01e61, 0x01c02, 16},     // $00:9E61 mine kick
+      {0x02379, 0x0211a, 16},     // $00:A379 crater
+      {0x0244e, 0x021ef, 0x3d},   // $00:A44E venue tiles, palettes, banks
+      {0x0319b, 0x02fae, 36},     // $00:B19B backdrops
+      {0x05918, 0x05800, 0x38},   // $00:D918 rival engine
+      {0x05ec9, 0x05df3, 5},      // $00:DEC9 traffic
+      {0x05fbb, 0x05ee5, 8},
+      {0x06132, 0x0605c, 8},
+      {0x0658d, 0x064b7, 0x20},   // $00:E58D CPU lines
+      {0x068af, 0x067d9, 0x20},   // $00:E8AF course headings
+      {0x07a7f, 0x0799e, 0x70},   // $00:FA7F machines
+      {0x149ab, 0x14421, 0x10b},  // $02:C9AB steering, throttle, brakes
+      {0x17b20, 0x16910, 0xe7},   // $02:FB20 CPU speeds
+      {0x19e68, 0x19d12, 15},     // $03:9E68 music
+      {0x6693e, 0x668fa, 0x2c2},  // $0C:E93E course variants
+  };
+  const std::vector<uint8_t> from = rom;
+  for (const Table& t : tables) std::copy_n(from.begin() + t.bs, t.length, rom.begin() + t.eu);
+}
+
+// $17:FEFC onwards in each pair of banks from $10: time in BCD and the machine, after the run itself.
+}  // namespace
+
+GhostRun readGhostRun(Rom records, Rom meta) {
+  if (meta.size() < 4) throw std::runtime_error("F-Zero ghost run too short");
+  const auto word = [&](size_t pc) { return static_cast<uint16_t>(records[pc] | (records[pc + 1] << 8)); };
+  const auto bcd = [](uint8_t v) { return (v >> 4) * 10 + (v & 15); };
+  GhostRun g;
+  for (size_t pc = 0; pc + 8 <= records.size() && word(pc); pc += 8) {
+    const GhostRun::Record r{word(pc), word(pc + 2), word(pc + 4), word(pc + 6)};
+    if (r.x >= 8192 || r.y >= 4096 || r.heading >= 0xc000) throw std::runtime_error("F-Zero ghost run out of range");
+    g.records.push_back(r);
+  }
+  g.timeSec = bcd(meta[0] & 0x7f) * 60 + bcd(meta[1]) + bcd(meta[2]) / 100.0;
+  g.machine = meta[3];
+  if (g.machine > 3) throw std::runtime_error("F-Zero ghost run out of range");
+  return g;
+}
+
+namespace {
+
+std::array<GhostRun, 5> readGhosts(Rom rom) {
+  std::array<GhostRun, 5> ghosts;
+  for (size_t t = 0; t < ghosts.size(); t++) {
+    const size_t start = 0x80000 + t * 0x10000, meta = start + 0xfefc;
+    if (rom.size() < meta + 4) break;
+    ghosts[t] = readGhostRun(rom.subspan(start, meta - start), rom.subspan(meta, 4));
+  }
+  return ghosts;
+}
+
 // Strip optional 512-byte SMC copier header and validate SNES F-Zero LoROM.
 // C++ only (ROM hardening): a SNES ROM is a whole number of 32 KB banks, optionally behind a
 // 512-byte copier header, and F-Zero needs 512 KB; anything above MAX_ROM_FILE_BYTES is refused
@@ -67,6 +143,7 @@ Rom normalizeRom(Rom input) {
                              " bytes (expected 524288 bytes)");
   }
   if (rom.size() % 0x8000 == 512) rom = rom.subspan(512);
+  if (isSatellaview(rom)) return rom;
   const std::string title = readTitle(rom);
   std::string upper = title;
   for (char& c : upper)
@@ -187,12 +264,19 @@ RGB bgr555ToRgb(int32_t word) {
 }
 
 FZeroRomData parseFZeroRom(std::span<const uint8_t> rawInput) {
-  const Rom rom = normalizeRom(rawInput);
+  const Rom file = normalizeRom(rawInput);
   FZeroRomData data{};
-  data.rawRom.assign(rom.begin(), rom.end());
-  data.title = readTitle(rom);
+  data.satellaview = isSatellaview(file);
+  data.rawRom.assign(file.begin(), file.end());
+  if (data.satellaview) {
+    relocateTables(data.rawRom);
+    data.clockRate = 0.9;
+    data.ghosts = readGhosts(file);
+  }
+  const Rom rom = data.rawRom;
+  data.title = data.satellaview ? "BS F-ZERO GRAND PRIX 2" : readTitle(rom);
   data.regionCode = rom[0x7fd9];
-  data.isPal = data.regionCode >= 0x02 && data.regionCode <= 0x0c;
+  data.isPal = !data.satellaview && data.regionCode >= 0x02 && data.regionCode <= 0x0c;
   data.checksum = rom[0x7fde] | (rom[0x7fdf] << 8);
 
   // C++ only (ROM hardening): tables the simulation indexes without a bounds check.
@@ -221,7 +305,7 @@ FZeroRomData parseFZeroRom(std::span<const uint8_t> rawInput) {
       m.accelCurve[k] = static_cast<uint8_t>(readU8(rom, 0x02, accelStart + k));
       m.turnCurve[k] = static_cast<uint8_t>(readU8(rom, 0x02, turnStart + k));
     }
-    const MachineInfo& info = MACHINE_INFO[i];
+    const MachineInfo& info = (data.satellaview ? BS_MACHINE_INFO : MACHINE_INFO)[i];
     m.id = i;
     m.name = info.name;
     m.pilot = info.pilot;
@@ -272,22 +356,28 @@ FZeroRomData parseFZeroRom(std::span<const uint8_t> rawInput) {
     data.magnetVecY[i] = static_cast<int16_t>(readS16(rom, 0x09, 0xefc2 + i * 2));
   }
 
-  // Build track metadata list for all 15 Grand Prix tracks
+  // Build track metadata list for all Grand Prix tracks
   const int32_t muteCityPalIds[3] = {
       readU8(rom, 0x00, 0xa460),
       readU8(rom, 0x00, 0xa461),
       readU8(rom, 0x00, 0xa462),
   };
 
-  for (int32_t t = 0; t < 15; t++) {
-    const int32_t desc = readU8(rom, 0x02, 0xe129 + t);
-    const int32_t venueId = desc & 0x0f;
-    const int32_t variant = (desc >> 4) - 0x0c;
+  const std::span<const TrackCatalogEntry> catalog =
+      data.satellaview ? std::span<const TrackCatalogEntry>(BS_TRACK_CATALOG) : TRACK_CATALOG;
+  for (int32_t t = 0; t < static_cast<int32_t>(catalog.size()); t++) {
+    const int32_t desc = data.satellaview ? rom[BS_DESCRIPTORS + t] : readU8(rom, 0x02, 0xe129 + t);
+    int32_t venueId = desc & 0x0f;
+    int32_t variant = (desc >> 4) - 0x0c;
     // C++ only (ROM hardening): venue tables (scenery, music, palettes) have nine entries.
     if (venueId >= static_cast<int32_t>(VENUE_NAMES.size())) throw std::runtime_error("Invalid track descriptor");
     if (venueId == 7 && (variant < 0 || variant > 2)) throw std::runtime_error("Invalid track descriptor");
     const int32_t paletteIndex = venueId == 7 ? muteCityPalIds[variant] : venueId;
-    const TrackCatalogEntry& cat = TRACK_CATALOG[t];
+    // Sand Storm I and II sit in the slots of Fire Field and Port Town, with Sand Ocean's scenery. The
+    // variants above the cartridge's own 0-2 pick their colours, and Silence II's (getVenueTheme).
+    if (data.satellaview && (venueId == 6 || venueId == 3)) variant = venueId == 6 ? 3 : 4, venueId = 2;
+    else if (data.satellaview && venueId == 1) variant = 3;
+    const TrackCatalogEntry& cat = catalog[t];
     data.trackList.push_back({
         t,
         cat.league,
@@ -308,7 +398,7 @@ FZeroRomData parseFZeroRom(std::span<const uint8_t> rawInput) {
 }
 
 const DecodedTrack& FZeroRomData::decodeTrack(int32_t trackIndex) const {
-  if (trackIndex < 0 || trackIndex >= 15) {
+  if (trackIndex < 0 || trackIndex >= static_cast<int32_t>(trackList.size())) {
     throw std::runtime_error("Invalid track index: " + std::to_string(trackIndex));
   }
   if (trackCache[trackIndex]) return *trackCache[trackIndex];
@@ -360,7 +450,7 @@ const DecodedTrack& FZeroRomData::decodeTrack(int32_t trackIndex) const {
 
   const TrackMetadata& meta = trackList[trackIndex];
   const int32_t desc = meta.descriptor;
-  const int32_t venue = meta.venueId;
+  const int32_t venue = desc & 0x0f;
   const int32_t yMod = desc & 0x10 ? 9 : venue;
   const int32_t b1 = ((desc & 0x10 ? desc & 0xe0 : desc) >> 4) | 0x40;
   const int32_t t1Base = b1 << 8;  // 0x4C00 or 0x4E00
@@ -417,7 +507,7 @@ const DecodedTrack& FZeroRomData::decodeTrack(int32_t trackIndex) const {
   std::vector<Checkpoint>& altCheckpoints = decoded->altCheckpoints;
 
   // Decode checkpoints & start line from $02:E0F9 (exact port of $00:D607)
-  const int32_t recPtr = readU16(rom, 0x02, 0xe0f9 + trackIndex * 2);
+  const int32_t recPtr = readU16(rom, 0x02, (satellaview ? 0xe000 : 0xe0f9) + trackIndex * 2);
   int32_t startX = 0;
   int32_t startY = 0;
   int32_t off = 0;
@@ -554,7 +644,7 @@ const DecodedTrack& FZeroRomData::decodeTrack(int32_t trackIndex) const {
   decoded->bounds = {minTx, maxTx, minTy, maxTy};
   decoded->startX = startX;
   decoded->startY = startY;
-  // All 15 SNES F-Zero tracks start facing East (+X = 0x3000 in 16-bit F-Zero angle units)
+  // All SNES F-Zero tracks start facing East (+X = 0x3000 in 16-bit F-Zero angle units)
   decoded->startAngle = 0x3000;
 
   trackCache[trackIndex] = std::move(decoded);

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <numbers>
 #include <stdexcept>
 #include <type_traits>
@@ -18,9 +19,20 @@ void blueFalcon(const Column&);
 void wildGoose(const Column&);
 void goldenFox(const Column&);
 void fireStingray(const Column&);
+void blueThunder(const Column&);
+void greenAmazone(const Column&);
+void lunaBomber(const Column&);
+void fireScorpion(const Column&);
 
 struct OutlinePoint {
   double z, x;
+};
+
+// An engine: rear pixels from the centreline, sprite row, radius in voxels, distance from the tail.
+struct Engine {
+  double x, row;
+  int radius;
+  double inset;
 };
 
 struct Guide {
@@ -28,12 +40,14 @@ struct Guide {
   int paint;
   void (*build)(const Column&);
   std::vector<OutlinePoint> outline;
+  std::vector<Engine> engines{};         // none: found in the rear sprite
+  std::array<int, 3> rim{11, 12, 13};    // lit, middle and shaded metal
 };
 
 // The drawings on pp. 14-17 of the SNES manual give the missing top view.
 // Use the dimension lines (mm) for aspect only. The game sets the race width.
 // Each guide is [column in the side sprite, half breadth in rear pixels].
-const Guide GUIDES[4] = {
+const Guide GUIDES[8] = {
     {2540, 3564, 1275, 5, blueFalcon,
      {{0, 2}, {3, 5.5}, {7, 7.5}, {10, 13.5}, {15, 16.5}, {18, 20}, {21, 22}, {46, 22}}},
     {2650, 3560, 1275, 5, wildGoose,
@@ -44,6 +58,19 @@ const Guide GUIDES[4] = {
     {2950, 3867, 1718, 4, fireStingray,
      {{0, 5}, {3, 12}, {6, 16}, {11, 20}, {17, 22.4}, {22, 23}, {26, 22.4},
       {30, 20}, {34, 16}, {37, 12}, {38, 8}, {39, 1}, {46, 1}}},
+    // The Satellaview machines. Their sprites are the only drawings there are.
+    {2600, 3650, 1480, 6, blueThunder,
+     {{0, 13}, {3, 14.5}, {14, 14.5}, {24, 15}, {27, 23}, {48, 23}},
+     {{-9.6, 22.4, 9, 0.02}, {9.6, 22.4, 9, 0.02}}, {2, 3, 8}},
+    {2700, 3300, 1560, 3, greenAmazone,
+     {{0, 5}, {2, 10}, {5, 14}, {10, 18}, {17, 21}, {25, 22}, {34, 22}, {41, 21}, {42, 5}, {48, 5}},
+     {{0, 23, 8, 0}}, {2, 11, 12}},
+    {2500, 3350, 1650, 4, lunaBomber,
+     {{0, 9}, {2, 13}, {6, 16.5}, {12, 19}, {20, 20.5}, {48, 20.5}},
+     {{-14, 14.6, 9, 0}, {14, 14.6, 9, 0}, {-14, 24.6, 9, 0.03}, {14, 24.6, 9, 0.03}}, {11, 12, 13}},
+    {2650, 3500, 1500, 5, fireScorpion,
+     {{0, 8}, {3, 13}, {8, 16}, {14, 18}, {22, 19.5}, {34, 20.5}, {48, 21.5}},
+     {{-16, 20.4, 6, 0.04}, {16, 20.4, 6, 0.04}, {-8.8, 25, 6, 0.03}, {8.8, 25, 6, 0.03}}, {2, 12, 13}},
 };
 
 // The game gives more frames to shallow turns ($00:F268). Centre each
@@ -174,6 +201,31 @@ std::vector<JetCenter> jetCenters(const SpriteFrame& pixels) {
   return result;
 }
 
+// Engine discs on the resolution-1 grid: voxels from the centreline, layer, slice and radius.
+struct Seat {
+  int x, y, z, radius;
+};
+std::vector<Seat> engineSeats(const SpriteFrame& rear, int machine, int height, int depth) {
+  std::vector<Seat> seats;
+  const auto add = [&](double px, double row, int radius, double inset) {
+    seats.push_back({static_cast<int>(px * 2),
+                     std::max(radius, static_cast<int>(jsRound(height * (1 - row / FRAME_HEIGHT)))),
+                     depth - 2 - static_cast<int>(jsRound(inset * depth)), radius});
+  };
+  for (const Engine& e : GUIDES[machine].engines) add(e.x, e.row, e.radius, e.inset);
+  if (!seats.empty()) return seats;
+  for (const JetCenter& p : jetCenters(rear)) {
+    // The Goose's top turbine and the Stingray's rudder project beyond
+    // the lower exhausts. Leave room for the metal lip behind each disc.
+    const bool upperPod = machine == 1 && p.y < 20;
+    const double inset = machine == 1 && !upperPod ? 0.10 : machine == 3 ? 0.17 : 0;
+    // The rear drawing looks down onto the overhanging centre pod. Align
+    // its face with the side elevation before seating the disc.
+    add(p.x - FRAME_WIDTH / 2, upperPod ? p.y - 2.5 : p.y, machine == 0 ? 5 : upperPod ? 7 : p.radius, inset);
+  }
+  return seats;
+}
+
 // Task 12: the engine discs of a hull sculpted `res` times finer. Every landmark is computed on the
 // resolution-1 grid (so the jets match it exactly) and the disc is drawn round at the fine grid.
 void addEnginesFine(Hull& hull, const SpriteFrame& rear, int machine, const std::array<uint32_t, 16>& colors,
@@ -185,14 +237,8 @@ void addEnginesFine(Hull& hull, const SpriteFrame& rear, int machine, const std:
     if (x >= 0 && x < width && y >= 0 && y < height && z >= 0 && z < depth)
       cells[(static_cast<size_t>(y) * depth + z) * width + x] = color;
   };
-  for (const JetCenter& p : jetCenters(rear)) {
-    const bool upperPod = machine == 1 && p.y < 20;
-    const double inset = machine == 1 && !upperPod ? 0.10 : machine == 3 ? 0.17 : 0;
-    const int z = depth0 - 2 - static_cast<int>(jsRound(inset * depth0));
-    const int x = static_cast<int>((p.x - FRAME_WIDTH / 2) * 2);
-    const int radius = machine == 0 ? 5 : upperPod ? 7 : p.radius;
-    const double row = upperPod ? p.y - 2.5 : p.y;
-    const int y = std::max(radius, static_cast<int>(jsRound(height0 * (1 - row / FRAME_HEIGHT))));
+  const auto [lit, middle, shade] = GUIDES[machine].rim;
+  for (const auto& [x, y, z, radius] : engineSeats(rear, machine, height0, depth0)) {
     hull.jets.push_back({static_cast<double>(x) * res, static_cast<double>(y) * res,
                          (z + 0.5 - depth0 / 2.0) * res, static_cast<double>(radius) * res});
     // The Falcon's exhausts project past the recessed deck. Build a stepped
@@ -208,18 +254,18 @@ void addEnginesFine(Hull& hull, const SpriteFrame& rear, int machine, const std:
         if (d > radius) {
           const double band = d - radius;
           const int end = z - (band < 1 ? 0 : band < 2 ? 2 : 4);
-          const int metal = dy > 2 ? 11 : dy < -2 ? 13 : 12;
+          const int metal = dy > 2 ? lit : dy < -2 ? shade : middle;
           for (int k = base * res; k < end * res; k++) {
             const int trim = k < (end - 1) * res ? 6 : 4;
             put(fx, fy, k, colors[band < 1 ? 1 : band < 2 ? metal : trim]);
           }
           continue;
         }
-        for (int k = base * res; k < z * res; k++) put(fx, fy, k, colors[13]);
+        for (int k = base * res; k < z * res; k++) put(fx, fy, k, colors[shade]);
         const bool rim = d > radius - 1.45;
-        for (int k = z * res; k < (z + 1) * res; k++) put(fx, fy, k, rim ? colors[12] : colors[1]);
+        for (int k = z * res; k < (z + 1) * res; k++) put(fx, fy, k, rim ? colors[middle] : colors[1]);
         for (int k = (z + 1) * res; k < (z + 2) * res; k++)
-          put(fx, fy, k, rim ? colors[dy > 1.5 ? 11 : dy < -1.5 ? 13 : 12] : 0);
+          put(fx, fy, k, rim ? colors[dy > 1.5 ? lit : dy < -1.5 ? shade : middle] : 0);
         for (int k = (z + 2) * res; k < depth; k++) put(fx, fy, k, 0);
       }
     }
@@ -233,18 +279,8 @@ void addEngines(Hull& hull, const SpriteFrame& rear, int machine, const std::arr
   const auto put = [&](int index, uint32_t color) {
     if (index >= 0 && index < static_cast<int>(cells.size())) cells[index] = color;
   };
-  for (const JetCenter& p : jetCenters(rear)) {
-    // The Goose's top turbine and the Stingray's rudder project beyond
-    // the lower exhausts. Leave room for the metal lip behind each disc.
-    const bool upperPod = machine == 1 && p.y < 20;
-    const double inset = machine == 1 && !upperPod ? 0.10 : machine == 3 ? 0.17 : 0;
-    const int z = depth - 2 - static_cast<int>(jsRound(inset * depth));
-    const int x = static_cast<int>((p.x - FRAME_WIDTH / 2) * 2);
-    const int radius = machine == 0 ? 5 : upperPod ? 7 : p.radius;
-    // The rear drawing looks down onto the overhanging centre pod. Align
-    // its face with the side elevation before seating the disc.
-    const double row = upperPod ? p.y - 2.5 : p.y;
-    const int y = std::max(radius, static_cast<int>(jsRound(height * (1 - row / FRAME_HEIGHT))));
+  const auto [lit, middle, shade] = GUIDES[machine].rim;
+  for (const auto& [x, y, z, radius] : engineSeats(rear, machine, height, depth)) {
     hull.jets.push_back({static_cast<double>(x), static_cast<double>(y), z + 0.5 - depth / 2.0,
                          static_cast<double>(radius)});
     for (int j = -radius; j <= radius; j++) {
@@ -252,10 +288,10 @@ void addEngines(Hull& hull, const SpriteFrame& rear, int machine, const std::arr
         const double d = jsHypot(i, j);
         if (d > radius || y + j >= height) continue;
         const int index = static_cast<int>(((y + j) * depth + z) * width + width / 2.0 + x + i - 0.5);
-        for (int k = -radius; k < 0; k++) put(index + k * width, colors[13]);
+        for (int k = -radius; k < 0; k++) put(index + k * width, colors[shade]);
         const bool rim = d > radius - 1.45;
-        put(index, rim ? colors[12] : colors[1]);
-        put(index + width, rim ? colors[j > 1 ? 11 : j < -1 ? 13 : 12] : 0);
+        put(index, rim ? colors[middle] : colors[1]);
+        put(index + width, rim ? colors[j > 1 ? lit : j < -1 ? shade : middle] : 0);
         for (int k = z + 2; k < depth; k++) put(index + (k - z) * width, 0);
       }
     }
@@ -275,6 +311,7 @@ struct Column {
   int rows, rowStart, rowEnd, height, width, depth, j, i;
   Hull& hull;
   const std::array<uint32_t, 16>& colors;
+  double round;  // sprite rows as tall as one rear pixel is wide: what keeps a cylinder round
 
   int rearPixel(double y) const { return rear.pixel(FRAME_WIDTH / 2 + x, y); }
   int nosePixel(double y) const { return front.pixel(FRAME_WIDTH / 2 + x, y); }
@@ -716,12 +753,340 @@ void fireStingray(const Column& c) {
   }
 }
 
+// --- BS F-Zero Grand Prix 2 -------------------------------------------------------------------
+// These sprites look down on the machine by some 20 degrees, so a mask spreads each part over more rows
+// than it is tall. The volumes below are placed on the centreline instead and painted from the drawings.
+
+double along(double at, std::initializer_list<OutlinePoint> line) {
+  const OutlinePoint* a = line.begin();
+  if (at <= a->z) return a->x;
+  for (const OutlinePoint* b = a + 1; b != line.end(); a = b++)
+    if (at < b->z) return std::lerp(a->x, b->x, (at - a->z) / (b->z - a->z));
+  return a->x;
+}
+
+// A long needle nose under a dark canopy, two big turbines, and four blades swept back from each side.
+void blueThunder(const Column& c) {
+  const double x = c.x, z = c.z;
+  const double deck = along(z, {{0, 25.2}, {5, 23}, {14, 19.3}, {28, 14.6}, {36, 12.3}, {46, 12.6}});
+  const double half = along(z, {{0, 11.5}, {1.5, 13.4}, {14, 13}, {21, 11.6}, {27, 13.8}, {42, 14.6}});
+  const double belly = along(z, {{0, 28.6}, {7, 28}, {14, 26.2}, {24, 25.6}, {30, 24}});
+  const double stripe = along(z, {{0, 1.4}, {3, 2}, {14, 6.1}, {27, 9.4}, {37, 10.4}, {44, 9.6}});
+  if (x < half && z < 42.5) {
+    // Two round shoulders with a groove along the canopy.
+    const double roof = deck + 3.4 * sq(std::max(0.0, x - stripe) / std::max(1.0, half - stripe)) +
+                        0.9 * std::max(0.0, 1 - sq((x - stripe + 3.4) / 1.6));
+    const double skin = std::abs(x - stripe);
+    c.fill(roof, belly, [&](double y) -> int {
+      if (z < 2.6 && x > 3.6 && x < 11.6 && y > 25.8 && y < 27.8) return z < 1.4 ? 0 : 1;  // the intakes
+      if (y > belly - 0.9) return 10;
+      if (z > 41 && y > 13.8 && y < 18) return std::fmod(y - 13.8, 1.9) < 0.95 ? 1 : 8;   // rear louvres
+      if (y < roof + 1.7) {
+        if (skin < 0.95) return 15;
+        if (skin < 1.75) return x > stripe ? 2 : 9;
+        if (x < stripe) return 6;
+        return x > half - 1.5 ? 3 : z > 29 && skin > 2.9 && skin < 3.7 ? 8 : 5;
+      }
+      if (z > 12.5 && z < 23.5 && x > half - 2.5) {  // the chrome scoop under the shoulder
+        const double lip = y - (24.2 - (z - 12.5) * 0.25);
+        if (std::abs(lip) < 1.9) return std::abs(lip) < 0.7 ? 1 : lip < 0 ? 2 : 3;
+      }
+      return y < roof + 4 ? 6 : 9;
+    });
+  }
+  // The canopy runs from the nose to behind the shoulders, with a white spine.
+  const double wide = 6.4 * std::sqrt(std::max(0.0, 1 - sq((z - 21.5) / (z < 21.5 ? 18.5 : 13.5))));
+  if (x < wide) {
+    const double crown = along(z, {{3, 22.4}, {8, 16.6}, {13, 11.4}, {18, 7.6}, {23, 5.6}, {28, 6.2}, {35, 10.4}});
+    const double t = x / wide, top = crown + (deck + 1.2 - crown) * t * t;
+    c.fill(top, deck + 2.4, [&](double) -> int {
+      if (t > 0.88) return z < 12 ? 3 : 4;
+      if (x < 0.8 && z < 31) return z < 13 ? 3 : 2;
+      if (x < 1.5 && z < 31) return 8;
+      if (std::abs(z - 13.5 + x * 0.5) < 0.6 || std::abs(z - 28 - x * 0.4) < 0.7) return 12;
+      if (z > 28.5) return x < 3 ? 9 : 6;
+      return std::abs(t - 0.45 - (z - 20) * 0.02) < 0.09 ? 8 : z < 13.5 ? 11 : 13;
+    });
+  }
+  // Turbines, shrouded in lavender and white.
+  const double front = std::clamp((z - 21) / 7, 0.0, 1.0);
+  const double shroud = (z > 41.5 ? 5.9 : 5.6) * std::sqrt(front);
+  if (z > 21 && z < 45.5 && std::abs(x - 9.6) < shroud) {
+    const double rise = std::sqrt(sq(shroud) - sq(x - 9.6)) * c.round;
+    c.fill(22.4 - rise, std::min(31.0, 22.4 + rise), [&](double y) -> int {
+      if (z > 43.6) return y < 21 ? 2 : y < 26 ? 3 : 8;
+      if (z > 41.5) return 6;
+      if (z > 36.5 && z < 38) return 3;
+      return y < 18.5 ? 5 : y < 25.5 ? 6 : 9;
+    });
+  }
+  if (x < 7 && z > 30 && z < 42.5) c.fill(18, 25 - 0.12 * sq(x), x < 1.6 ? 10 : 9);
+  // Struts and fins. Each fin is one blade bent back above and below the strut.
+  if (x >= 13 && x < 20.5 && z > 30 && z < 37.6) {
+    const double wing = sq((z - 33.8) / 3.9);
+    c.fill(13.3 + wing, 15.4 - 0.6 * wing, [&](double y) { return y < 14 + wing ? (z > 36 ? 2 : 3) : 8; });
+  }
+  if (x > 18.8) {
+    c.fill(0.2, 31.8, [&](double y) -> int {
+      if (std::abs(x - along(y, {{0, 22.3}, {9, 21}, {14, 19.8}, {20, 20.2}, {32, 21.8}})) > 0.8) return 0;
+      const double lead = along(y, {{0, 36.5}, {9, 30.5}, {14, 27}, {18, 27.6}, {32, 33.5}});
+      const double trail = along(y, {{0, 44.5}, {6, 45}, {13, 40.5}, {18, 41}, {31, 47.6}, {32, 46}});
+      if (z < lead || z > trail) return 0;
+      if (z < lead + 1) return 5;
+      if (z < lead + 3.2) return 6;
+      return z < lead + 4 || std::abs(y - 14.6) < 1.6 ? 9 : z > trail - 1.2 || y < 14 ? 15 : 14;
+    });
+  }
+  // Small blades beside the nose.
+  if (x > 12.6 && x < 14.4) {
+    c.fill(17, 28.8, [&](double y) -> int {
+      const double lead = along(y, {{17, 6.5}, {20, 3.2}, {28.8, 6}}), trail = along(y, {{17, 9.5}, {28.8, 13}});
+      if (z < lead || z > trail) return 0;
+      return z < lead + 1.2 ? 5 : z < lead + 2.2 ? 6 : y < 19.5 ? 15 : 14;
+    });
+  }
+}
+
+// A beetle: one long glass bubble on a mottled shell with a ribbed skirt, and a single engine between two
+// caged wing pods.
+void greenAmazone(const Column& c) {
+  const double x = c.x, z = c.z;
+  const double half = along(z, {{0, 3.5}, {2, 9}, {5, 13.5}, {10, 17.6}, {17, 20.6}, {25, 21.8}, {34, 21.8}, {41, 20.6}});
+  const double edge = half - x;
+  if (z < 41 && edge > 0 && !(z > 32 && x < 5.4)) {
+    const double ridge = along(z, {{0, 18.5}, {6, 16.4}, {16, 13.6}, {28, 11.4}, {36, 9.6}, {41, 9}});
+    const double roof = ridge + 8.6 * sq(x / 22) + 3.2 * sq(std::max(0.0, 1 - edge / 4.5));
+    const double skirt = along(z, {{0, 21.5}, {5, 23}, {14, 24.6}, {41, 24.2}});
+    const double hem = along(z, {{0, 23.5}, {4, 26.4}, {12, 29.6}, {20, 31}, {36, 31}, {41, 29.6}}) - 1.3 * std::max(0.0, 2 - edge);
+    c.fill(roof, hem, [&](double y) -> int {
+      if (z > 39) {  // the cage: white bars in a red frame
+        const double top = 14.2 + (x - 7) * 0.36;
+        if (x > 6.6 && x < 20.6 && y > top && y < 29.8) {
+          if (x < 8.2 || x > 19 || y < top + 2 || y > 28.3) return z < 40 ? 10 : 8;
+          if (x < 9.2 || x > 18 || y < top + 3.2 || y > 27.1) return z < 40 ? 12 : 11;
+          const bool bar = std::fmod(x - 9.2, 2.2) < 0.95;
+          return bar ? 2 : z > 39.8 ? 0 : 1;
+        }
+        if (x <= 6.6) return 13;
+      }
+      if (z < 9.5 && x > 4.5 && edge < 3.2 && y > skirt - 2.4 && y < skirt + 2) {  // the jaws
+        const double d = std::abs(y - skirt + 0.2);
+        return d < 1.1 && z > 1.4 ? 1 : y < skirt ? 11 : 12;
+      }
+      const double rib = std::fmod(z + 0.22 * y, 4.4);
+      if (y > skirt) return rib < 1.7 ? 5 : rib < 2.4 ? 6 : y > hem - 1 ? 10 : rib < 3.2 ? 8 : 10;
+      // Pink tiger stripes fade in towards the skirt.
+      const double tiger = std::fmod(z + 0.5 * x + 1.1 * std::sin(x * 0.9), 4.4);
+      const bool low = x > 9.5 && edge < 11 && z > 9;
+      if (low && tiger < 0.9 + 0.1 * (x - 9.5)) return tiger < 0.5 ? 15 : 9;
+      if (y < roof + 1.4 && x < 8.4 && z > 24) return x < 6.6 ? 15 : 3;
+      return low && tiger > 2.8 && tiger < 3.4 ? 4 : 3;
+    });
+  }
+  // The inner edges of the shell rise into two horns.
+  if (x > 5.2 && x < 7.8 && z > 30 && z < 45) {
+    const double tip = along(z, {{30, 11}, {38, 6.2}, {43, 1.6}, {45, 0.6}});
+    const double foot = along(z, {{30, 14}, {41, 13}, {45, 5}});
+    c.fill(tip + 0.8 * std::abs(x - 6.5), foot, [&](double y) { return x < 6 ? 5 : y < tip + 1.8 ? 3 : 4; });
+  }
+  // Glass in front, green lacquer behind, on a black seam.
+  const double oval = sq((z - 20) / 15.4), wide = 6.9 * std::sqrt(std::max(0.0, 1 - oval));
+  if (x < wide + 0.9 && oval < 1.08) {
+    const double base = along(z, {{4, 16.6}, {14, 14.2}, {26, 11.8}, {36, 9.4}});
+    if (x < wide) {
+      const double crown = along(z, {{4.6, 15.6}, {8, 9.8}, {12, 5.6}, {17, 2.6}, {22, 1.6}, {28, 3.2}, {33, 6.6}, {35.4, 9}});
+      const double t = x / wide, top = crown + (base - crown) * (1 - std::sqrt(std::max(0.0, 1 - t * t)));
+      const double glass = 21.5 + 3.5 * (1 - t);
+      c.fill(top, base + 1.6, [&](double y) -> int {
+        if (y > base - 0.2) return 5;
+        if (z < glass) {
+          if (t < 0.2) return 2;
+          if (t > 0.86) return 12;
+          return t < 0.42 || (t > 0.62 && t < 0.74) ? 11 : 14;
+        }
+        if (x < 0.9) return 2;
+        if (z < glass + 0.9) return 12;
+        return std::fmod(z + 1.3 * x, 5) < 1.1 ? 9 : t > 0.8 ? 15 : t > 0.6 ? 4 : 3;
+      });
+    } else {
+      c.fill(base - 0.6, base + 2, 1);
+    }
+  }
+  // The engine hangs on a white yoke behind the bubble.
+  if (z > 31 && z < 42 && x < 5.4) {
+    c.fill(11.4 + 0.05 * sq(x) + (z - 31) * 0.12, 17.5, [&](double y) -> int {
+      if (y > 16) return 13;
+      return x > 3.6 ? 8 : x < 1.2 ? 2 : 11;
+    });
+    c.fill(17.5, 28.5 - 0.1 * sq(x), x > 4.2 ? 1 : 13);
+  }
+  if (z > 36 && x < 4.9) {
+    const double rise = std::sqrt(sq(4.9) - sq(x)) * c.round;
+    c.fill(23 - rise, 23 + rise, [&](double y) -> int {
+      if (z < 39) return y < 20 ? 12 : 13;
+      return z > 45 ? (y < 23 ? 2 : 11) : z > 43 ? 1 : y < 19 ? 2 : y < 25 ? 11 : 12;
+    });
+  }
+}
+
+// Four stacked rockets around a blue bubble, and a ladder of vents down the middle of the tail.
+void lunaBomber(const Column& c) {
+  const double x = c.x, z = c.z;
+  const auto chrome = [](double t, double z0) -> int {  // painted reflections, from the crown to the keel
+    if (z0 > 40) return t < -0.45 ? 11 : t < 0.1 ? 12 : t < 0.6 ? 13 : 6;
+    const double shine = std::clamp((z0 - 14) / 18, 0.0, 1.0);
+    if (t < -0.72 + 0.1 * shine) return 4;
+    if (t < -0.35 - 0.25 * shine) return 3;
+    if (t < -0.3 + 0.35 * shine) return z0 > 30 ? 11 : 2;
+    if (t < 0.55) return 4;
+    return t < 0.8 ? 10 : 6;
+  };
+  const auto rocket = [&](double row, double nose, double tail, double radius, double drop) {
+    if (z < nose || z > tail) return;
+    const double taper = std::sqrt(std::max(0.0, 1 - sq(std::max(0.0, 1 - (z - nose) / 11))));
+    const double r = radius * taper, axis = 14 - 1.6 * (1 - taper);
+    if (std::abs(x - axis) >= r) return;
+    const double middle = row + drop * std::max(0.0, 1 - (z - nose) / 26);
+    const double rise = std::sqrt(sq(r) - sq(x - axis)) * c.round;
+    c.fill(middle - rise, std::min(31.6, middle + rise), [&](double y) -> int {
+      if (z > tail - 1.4) return y < middle ? 12 : 13;
+      if (std::abs(z - tail + 5.6) < 0.7) return 5;
+      if (std::abs(z - nose - 13) < 0.45) return 10;
+      return chrome((y - middle) / (r * c.round), z);
+    });
+  };
+  // The body: a broad yellow jaw with a red nose.
+  const double half = along(z, {{0, 7.5}, {2, 12}, {6, 15.4}, {12, 16}, {20, 13}, {30, 9}, {43, 8.4}});
+  if (x < half && z < 43.5) {
+    const double roof = along(z, {{0, 22}, {3, 18.4}, {8, 15.4}, {16, 13.4}, {30, 11.6}, {40, 11.4}, {43.5, 12.6}}) +
+                        3.4 * sq(x / half) + 2 * sq(std::max(0.0, x - half + 2.5) / 2.5);
+    const double belly = along(z, {{0, 27.4}, {4, 29.6}, {12, 30.4}, {43, 30.6}}) - 1.4 * sq(x / half);
+    c.fill(roof, belly, [&](double y) -> int {
+      if (z > 41) {  // the ladder
+        if (x < 4.6 && y > 15.4 && y < 30) return std::fmod(y - 15.4, 2.2) < 1.15 ? 11 : z > 42.6 ? 0 : 1;
+        if (x < 5.6 && y > 14.4) return 10;
+        if (x < 7 && y > 13) return 5;
+        return y < 14.4 ? 3 : 6;
+      }
+      const double grin = y - 24.6 - 0.04 * sq(x);  // teeth in a dark mouth
+      if (z < 3.4 && x < 9.5 && std::abs(grin) < 1.2) return std::fmod(x + 0.8, 2.6) < 1.3 ? 14 : z < 1.2 ? 0 : 6;
+      if (z < 5 && y > 25.6) return x < 10 ? 9 : 4;
+      const double snout = sq(x / 5.4) + sq((z - 4) / 6.5);
+      if (snout < 1 && y < roof + 3) return snout < 0.32 ? 2 : snout < 0.5 ? 11 : snout < 0.82 ? 9 : 5;
+      if (z < 9 && y > roof + 3 && x > half - 2) return y < 23 ? 4 : 9;
+      if (std::abs(x - 9.4 + (z - 8) * 0.12) < 0.4 && y < roof + 1 && z > 7) return 12;
+      return y < 26.5 ? 4 : 10;
+    });
+  }
+  rocket(24.4, 3, 46.4, 6.2, 0.6);
+  rocket(14.4, 14, 47.4, 6.3, 3.6);
+  // Air scoops sunk into the shoulders.
+  const double scoop = sq((x - 13) / 3) + sq((z - 21) / 2.2);
+  if (scoop < 1) {
+    const double r = 6.3 * std::sqrt(std::max(0.0, 1 - sq(std::max(0.0, 1 - (z - 14) / 11))));
+    const double top = 14.4 + 3.6 * std::max(0.0, 1 - (z - 14) / 26) - std::sqrt(std::max(0.0, sq(r) - sq(x - 13.8))) * c.round;
+    c.fill(top - 1, top + 1.6, scoop > 0.62 && z > 21 ? 2 : 1);
+  }
+  // A clear bubble on top, white where the sky catches it.
+  const double oval = sq((z - 21) / 17), wide = 7 * std::sqrt(std::max(0.0, 1 - oval));
+  if (x < wide) {
+    const double crown = along(z, {{4, 17.6}, {8, 11}, {13, 6}, {19, 2.6}, {25, 1.4}, {31, 3.4}, {36, 8}, {38, 11.5}});
+    const double t = x / wide;
+    const double top = crown + (14.6 - (z - 4) * 0.08 - crown) * (1 - std::sqrt(std::max(0.0, 1 - t * t)));
+    c.fill(top, 15.4, [&](double y) -> int {
+      if (t > 0.93 || y > 13.8) return 13;
+      const double gleam = sq((t - 0.34) / 0.2) + sq((z - 20) / 7);
+      if (gleam < 1) return gleam < 0.4 ? 2 : 11;
+      if (z < 11 && t < 0.5) return z < 8.4 ? 12 : 14;
+      return std::abs(z - 30 - 2 * t) < 0.6 ? 13 : 15;
+    });
+  }
+}
+
+// A low wedge with a glass-spined cockpit, under a wing as wide as the machine.
+void fireScorpion(const Column& c) {
+  const double x = c.x, z = c.z;
+  const double half = along(z, {{0, 6}, {2, 11}, {8, 15.4}, {14, 17.4}, {22, 19}, {34, 20}, {45, 21}});
+  const double edge = half - x;
+  const auto emblem = [z](double y) -> int {  // the golden scorpion on each flank
+    const double claw = sq((z - 38) / 4.8) + sq((y - 14.4) / 2.9), cut = sq((z - 35.4) / 2.5) + sq((y - 16) / 1.5);
+    const double foot = sq((z - 38.4) / 3.1) + sq((y - 19.4) / 0.9);
+    return (claw < 1 && cut > 1) || foot < 1 ? 14 : 9;
+  };
+  if (edge > 0 && z < 45) {
+    const double deck = along(z, {{0, 22}, {4, 20.4}, {12, 17.6}, {22, 15.6}, {30, 14}, {38, 12.4}, {45, 12}});
+    // Swollen front wings, then slab sides with the emblem.
+    const double wing = sq((x - 12.4) / 4.6) + sq((z - 21) / 9);
+    // The tail closes in a wall as high as the wing.
+    const double roof = z > 43.2 ? along(x, {{17.4, 5}, {20.8, 13.5}})
+                                 : deck + 1.4 * sq(x / half) + 2.6 * sq(std::max(0.0, 1 - edge / 2)) - 3.6 * std::max(0.0, 1 - wing);
+    const double belly = along(z, {{0, 25.4}, {5, 28}, {16, 30}, {45, 31}});
+    const double sill = along(z, {{0, 23.4}, {6, 24.4}, {45, 25}});
+    c.fill(roof, belly, [&](double y) -> int {
+      if (z > 43.2) {  // the tail panel
+        if (y > 28) return x < 18.6 ? 3 : 8;
+        if (z < 44 && y < deck + 1) return 6;  // seen through the tunnel
+        const double plate = 23.6 - 0.02 * sq(x);
+        if (y > plate) return x < 3.4 && y < 27.4 ? (x < 1.4 ? 14 : 12) : 1;
+        if (x > 11.2 && x < 15 && y > 9 && y < 15.6)  // tail lamps in black frames
+          return x < 11.9 || x > 14.3 || y < 9.7 || y > 14.9 ? 1 : x > 13.2 ? 15 : y < 10.8 || y > 13.8 ? 14 : 2;
+        const double vee = 3.9 - (y - 8.6) * 0.27;
+        if (y > 8.6 && y < 19 && x < vee) return z > 44.2 ? 0 : x > vee - 0.8 ? 1 : 6;
+        if (y > plate - 1.2 || y < roof + 1.2) return 3;
+        return x > 17.6 ? 8 : x < 9 ? 4 : 5;
+      }
+      if (y > sill && y < sill + 1.3) return 1;
+      if (y >= sill + 1.3) return y < sill + 2.6 ? (y < sill + 1.9 ? 3 : 8) : y < belly - 1.4 ? 6 : 10;
+      if (wing < 1) {  // light over the wheel arches, with a black slit in front
+        if (wing > 0.42 && wing < 0.78 && z < 23 && x > 11.4) return 1;
+        return y < roof + 1.6 ? (wing < 0.3 ? 3 : 4) : 5;
+      }
+      if (edge < 2.4 && z > 30) return emblem(y);
+      if (z < 13 && x < 11.5 && y < roof + 1.6) {  // embossed bonnet
+        if (x < 0.8) return 4;
+        const double scale = std::fmod(z + 2.2 * std::sin(x * 1.5), 2.6);
+        return scale < 0.8 ? 10 : scale < 1.5 ? 11 : 9;
+      }
+      if (z < 13 && std::abs(x - 12) < 0.7 && y < roof + 1.3) return 3;
+      return y < roof + 1.2 ? 8 : 9;
+    });
+  }
+  // The cockpit: a white blade of glass between two black panes, then a magenta hump.
+  const double oval = sq((z - 21) / 11.5), wide = 5 * std::sqrt(std::max(0.0, 1 - oval));
+  if (x < wide) {
+    const double crown = along(z, {{9.5, 18}, {13, 13.2}, {17, 8.8}, {21, 6.4}, {25, 6}, {29, 8.4}, {32.5, 13}});
+    const double t = x / wide, top = crown + (17 - crown) * t * t;
+    c.fill(top, 18, [&](double) -> int {
+      if (z < 21) return x < 1.7 ? 2 : x < 2.5 ? 12 : t > 0.88 ? 13 : 10;
+      if (z < 22.2) return 13;
+      if (std::abs(z - 25.4) < 0.6 && x > 1) return 1;
+      return x < 1 ? 3 : t < 0.7 ? 4 : 8;
+    });
+  }
+  // The wing roofs a tunnel that is open to the front between two solid flanks.
+  if (z > 32.5 && z < 44 && x > 15.5) {
+    c.fill(5, 15.4, [&](double y) -> int {
+      const double skin = along(y, {{5, 17.8}, {13.5, 20.6}});
+      if (x > skin || x < skin - 1.5 || z < along(y, {{5, 35}, {14, 32.6}})) return 0;
+      return x < skin - 1 ? 8 : y < 6.4 ? 11 : emblem(y);
+    });
+  }
+  if (z > 33.6 && z < 46.4 && x < 18.4) {
+    const double top = 3.6 + 0.004 * sq(x) + 0.7 * sq((z - 40) / 6.4);
+    c.fill(top, top + 1.9, [&](double y) -> int {
+      if (z < 34.8 || z > 45.3 || x > 17.4) return 3;
+      return y < top + 0.8 ? 5 : 9;
+    });
+  }
+  if (z > 35 && z < 40 && x > 10.4 && x < 12) c.fill(5, 14.4, z < 36.2 ? 8 : 6);
+}
+
 }  // namespace
 
 Hull sculptHull(int machine, const std::array<RGB, 16>& palette, const std::vector<SpriteFrame>& sprites,
                 int resolution) {
   const int res = std::max(1, resolution);
-  if (machine < 0 || machine > 3 || sprites.size() != FRONT + 1)
+  if (machine < 0 || machine > 7 || sprites.size() != FRONT + 1)
     throw std::runtime_error("sculptHull: invalid machine or sprite set");
   const Guide& guide = GUIDES[machine];
   std::vector<View> views;
@@ -774,6 +1139,8 @@ Hull sculptHull(int machine, const std::array<RGB, 16>& palette, const std::vect
     case 1: rudder(-1, 1, 39, rowStart, 7); break;          // Goose dorsal tail fin
     case 2: rudder(11, 13.5, 37, 4, 17.5); break;           // Fox spoiler uprights
     case 3: rudder(-1, 1, 40, rowStart, rowEnd); break;     // Stingray tail
+    case 4: rudder(19, 23, 38, rowStart, rowEnd); break;    // Blue Thunder's swept fins
+    case 5: rudder(5, 8, 39, rowStart, 9); break;           // Green Amazone's tail horns
   }
 
   for (int j = 0; j < depth; j++) {
@@ -793,7 +1160,7 @@ Hull sculptHull(int machine, const std::array<RGB, 16>& palette, const std::vect
       const auto [roof, floor] = carve(views, x, z);
       // The rear paint covers the last slice of the resolution-1 grid.
       guide.build(Column{x, z, roof, floor, span - x, profile, keel, j >= depth - res, res > 1, rear, front, side, u,
-                         rows, rowStart, rowEnd, height, width, depth, j, i, hull, colors});
+                         rows, rowStart, rowEnd, height, width, depth, j, i, hull, colors, 2.0 * res * rows / height});
     }
   }
   if (res == 1) addEngines(hull, sprites[REAR], machine, colors);

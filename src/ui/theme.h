@@ -102,9 +102,9 @@ float pulseOpacity(double timeSec, double halfPeriodSec);
 struct UiAction {
   enum Kind {
     // ROM overlay / menu header
-    browseRom, toggleHz, toggleMute,
+    browseRom, switchRom, toggleHz, toggleMute,
     // menu
-    tabGp, tabPractice, league, track, difficulty, machine, startRace,
+    tabGp, tabPractice, league, track, difficulty, machine, rival, startRace,
     // pause / results
     resume, pauseRetry, pauseCam, pauseMenu, resultPrimary, resultRetry, resultMenu,
   } kind;

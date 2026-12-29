@@ -386,10 +386,24 @@ void MachineRenderer::upload(VoxelHovercraftRig& rig) {
 
 void MachineRenderer::drawOpaque(gfx::Pass& pass, const gfx::RenderTarget& target, gfx::MeshRenderer& renderer,
                                  const VoxelHovercraftRig& rig) const {
+  if (!rig.ghost) drawBody(pass, target, renderer, rig, 1);
+}
+
+void MachineRenderer::drawGhost(gfx::Pass& pass, const gfx::RenderTarget& target, gfx::MeshRenderer& renderer,
+                                const VoxelHovercraftRig& rig) const {
+  if (!rig.ghost) return;
+  drawBody(pass, target, renderer, rig, 0);  // depth alone, so that only the nearest faces blend
+  drawBody(pass, target, renderer, rig, 0.55f);
+}
+
+void MachineRenderer::drawBody(gfx::Pass& pass, const gfx::RenderTarget& target, gfx::MeshRenderer& renderer,
+                               const VoxelHovercraftRig& rig, float opacity) const {
   if (!rig.root.visible || !rig.gpu) return;
   const bool fine = rig.fineDetail || !rig.hullCoarse;
   gfx::StandardMaterial hullMat = rig.hullMat;
   hullMat.facetSize = float(rig.fineVoxelSize * (fine ? 1 : 2));  // the coarse hull's voxels are twice as big
+  hullMat.transparent = opacity < 1;
+  hullMat.opacity = opacity;
   renderer.draw(pass, target, fine ? rig.gpu->hull : rig.gpu->hullCoarse, glm::mat4(rig.hull.matrixWorld),
                 hullMat, true);
   for (size_t i = 0; i < rig.rudders.size(); i++)
@@ -403,12 +417,14 @@ void MachineRenderer::drawOpaque(gfx::Pass& pass, const gfx::RenderTarget& targe
   metal.envMapIntensity = rig.hullMat.envMapIntensity;
   metal.emissive = glm::vec3(rig.thrusters.color);
   metal.emissiveMap = &petalGlow_;
+  metal.transparent = hullMat.transparent;
+  metal.opacity = opacity;
   renderer.draw(pass, target, rig.gpu->petals, glm::mat4(rig.body.matrixWorld), metal, true);
 }
 
 void MachineRenderer::drawShadowCaster(gfx::Pass& pass, const gfx::RenderTarget& shadowTarget,
                                        gfx::MeshRenderer& renderer, const VoxelHovercraftRig& rig) const {
-  if (!rig.root.visible || !rig.gpu) return;
+  if (!rig.root.visible || !rig.gpu || rig.ghost) return;
   // The caster is the mesh drawn, so a hull never shadows itself through the other resolution.
   const bool fine = rig.fineDetail || !rig.hullCoarse;
   renderer.drawDepth(pass, shadowTarget, fine ? rig.gpu->hull : rig.gpu->hullCoarse, glm::mat4(rig.hull.matrixWorld));

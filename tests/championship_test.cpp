@@ -111,6 +111,30 @@ TEST_CASE("a failed best-lap save keeps the previous file and value") {
   std::remove(path.c_str());
 }
 
+TEST_CASE("a saved ghost run comes back whole, and a damaged file has none") {
+  const std::string path = (std::filesystem::temp_directory_path() / "fnero_ghost_test.bin").string();
+  std::remove(path.c_str());
+  CHECK_FALSE(loadGhost(path));
+  GhostRun run;
+  run.machine = 3, run.timeSec = 119.985;  // the clock counts in 1.5 hundredths and shows whole ones
+  for (uint16_t i = 0; i < 4000; i++) run.records.push_back({uint16_t(2168 + i), uint16_t(4095 - i), uint16_t(i * 12), 0x500});
+  REQUIRE(saveGhost(path, run));
+  const std::optional<GhostRun> back = loadGhost(path);
+  REQUIRE(back);
+  CHECK(back->machine == 3);
+  CHECK(back->timeSec == doctest::Approx(119.98));
+  REQUIRE(back->records.size() == run.records.size());
+  CHECK(back->records.back().x == run.records.back().x);
+  CHECK(back->records.back().heading == run.records.back().heading);
+
+  run.records[7].y = 4096;  // off the map
+  REQUIRE(saveGhost(path, run));
+  CHECK_FALSE(loadGhost(path));
+  std::ofstream(path, std::ios::trunc) << "short";
+  CHECK_FALSE(loadGhost(path));
+  std::remove(path.c_str());
+}
+
 TEST_CASE("runs a Grand Prix championship through the results screen") {
   const auto& tracks = rom().trackList;
   GrandPrixState gp;

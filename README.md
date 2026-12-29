@@ -6,6 +6,8 @@ A 3D voxel adaptation of **F-Zero (SNES)** driven by `F-Zero (Europe).sfc`.
 
 All 15 tracks (Knight, Queen, and King Leagues), Mode 7 tilemaps, 8×8 tile graphics, BGR555 track & sprite palettes, closed checkpoint splines, trig/magnet LUTs, and exact per-machine physics tables are parsed straight from the SNES cartridge ROM at runtime.
 
+It also plays **BS F-Zero Grand Prix 2**, the 1997 Satellaview game, from its own ROM: five courses in the Ace League, four other machines, and practice races against a rival, alone or against a recorded ghost.
+
 ## Quick Start
 
 Ready-made builds for Windows, macOS and Linux are on the [releases page](../../releases). To build it yourself, you need CMake 3.25+, Ninja and Clang. The first configure downloads SDL3, Dear ImGui, glm and the shader compilers. On Linux, install the packages listed in [build.yml](.github/workflows/build.yml) first.
@@ -18,13 +20,15 @@ build/fnero
 
 On Linux and Windows, add `-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++` to the first command. Other compilers do not reproduce the simulation bit for bit.
 
-Put your cartridge file at `rom/F-Zero (Europe).sfc`. Git ignores it. You can also pass a path (`build/fnero path/to/game.sfc`), set `FNERO_ROM`, use the menu's Load ROM button or drop the file onto the window. The European release is the one covered by the tests.
+Put your cartridge file at `rom/F-Zero (Europe).sfc`. Git ignores it. You can also pass a path (`build/fnero path/to/game.sfc`), set `FNERO_ROM`, use the menu's Load ROM button or drop the file onto the window. The European release is the one covered by most of the tests.
+
+Put a BS F-Zero Grand Prix 2 dump (`.smc` or `.sfc`) in the same `rom/` folder and press `Tab` on the title screen to switch games. Each game keeps its own machines, courses, menus and records. It runs at 60 Hz. Beat a ghost in practice and your run becomes the new ghost, as on the original.
 
 The European ROM defaults to **50 Hz PAL**. The menu also offers 60 Hz, which runs the same simulation ticks 20% faster. Rendering interpolates between ticks at the display refresh rate. Rev shortly before the green signal for a quick start. Holding the throttle for the full countdown overheats the engine.
 
 ## Tests and tools
 
-- `ctest --test-dir build --output-on-failure` runs the parser, physics, AI, audio and rendering tests. They need the European ROM.
+- `ctest --test-dir build --output-on-failure` runs the parser, physics, AI, audio and rendering tests. They need the European ROM. The [Satellaview tests](tests/satellaview_test.cpp) also look for `rom/BS F-Zero Grand Prix 2.smc` (or the path in `FNERO_BS_ROM`) and are skipped without it.
 - `build/fnero_export_vox [--fine] [rom] [output-folder]` writes the four ships as editable MagicaVoxel files, to `exports/vox/` by default. Rerunning replaces those files. `--fine` exports the double-resolution hulls drawn in the game.
 - [GitHub Actions](.github/workflows/build.yml) builds macOS (Apple silicon), Linux and Windows on every push to `main` and every pull request, and attaches the binaries to the run. Pushing a tag that starts with `v` also publishes them as a release. The ROM is not in the repository, so only the tests that do without it run there.
 
@@ -52,6 +56,7 @@ The European ROM defaults to **50 Hz PAL**. The menu also offers 60 Hz, which ru
 | Cycle Camera (`Chase` / `Classic` / `Cockpit`) | `C` | — |
 | Restart Track | `R` | — |
 | Mute Audio | `M` | — |
+| Change Game (title screen) | `Tab` | — |
 | Pause (after the green light) | `Enter` / `Esc` / `P` | Start |
 
 ## Cartridge data and verification
@@ -63,6 +68,8 @@ The European ROM defaults to **50 Hz PAL**. The menu also offers 60 Hz, which ru
 - [Wall collisions](src/engine/wall_collision.cpp) use the tile under the machine before movement. The inner rail scrapes, the outer rail redirects momentum, and sustained contact changes the rebound angle. The [PAL regression tests](tests/wall_collision_test.cpp) cover all four player machines, a CPU impact, and 442 controlled impacts across 15 courses. They compare 46,753 ticks in total, including the Mute City I Grand Prix run from launch through the fatal hit.
 - Grand Prix uses four reusable CPU slots. Three main rivals start beside the player and one bumper starts behind. The race tracks the order of the racers outside those slots, so a returning rival keeps its identity. The player can still fall to 20th and rank out. From lap two, the pool also introduces lapped traffic and explosive bumpers.
 - [Opponent tests](tests/cpu_driver_test.cpp) compare all four slots and the player's rank with a 900-tick European Mute City I recording. They check a controlled overtake that brings back Fire Stingray and exercise the placement search on five-lap paths through all 15 tracks.
+
+- BS F-Zero Grand Prix 2 keeps the European tables at other addresses. The [parser](src/rom/fzero_rom_parser.cpp) recognises the dump by its contents and copies them to the European addresses, so the race, sound and menu code read one layout. Its four ships are sculpted from its own sprites.
 
 ## Differences from the cartridge
 

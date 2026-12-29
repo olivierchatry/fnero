@@ -28,6 +28,12 @@ struct RomCandidate {
 std::vector<RomCandidate> romCandidates(const std::string& cliPath, const char* env, const std::string& basePath,
                                         const std::string& buildDefault);
 
+/** The folders those lookups search for the bundled ROM. */
+std::vector<std::string> romFolders(const std::string& basePath, const std::string& buildDefault);
+
+/** Every .sfc / .smc file in `folders`, sorted by name, as absolute paths. Missing folders are skipped. */
+std::vector<std::string> romFiles(const std::vector<std::string>& folders);
+
 /** Mailbox for SDL_ShowOpenFileDialog, whose callback may run on another thread, at any time. */
 class RomDialogInbox {
  public:

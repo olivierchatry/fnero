@@ -1,5 +1,6 @@
 #pragma once
-// Direct SNES LoROM parser for F-Zero (Europe).sfc (and compatible US/JP LoROM dumps).
+// Direct SNES LoROM parser for F-Zero (Europe).sfc (and compatible US/JP LoROM dumps), and for
+// BS F-Zero Grand Prix 2, the Satellaview game with its own machines and courses.
 // Port of src/rom/fzeroRomParser.ts.
 #include <array>
 #include <cstdint>
@@ -29,7 +30,7 @@ enum class SurfaceType {
   void_,  // TS 'void' (C++ keyword)
 };
 
-enum class League { KNIGHT, QUEEN, KING };
+enum class League { KNIGHT, QUEEN, KING, ACE };
 
 struct RGB {
   uint8_t r, g, b;
@@ -80,12 +81,12 @@ struct Checkpoint {
 };
 
 struct TrackMetadata {
-  int32_t index;
+  int32_t index;  // on this cartridge
   League league;
   int32_t leagueIndex;
   int32_t trackInLeague;
   std::string name;
-  int32_t venueId;
+  int32_t venueId;  // the scenery; the cartridge's own venue slot is descriptor & 15
   std::string venueName;
   int32_t variant;
   int32_t descriptor;
@@ -124,10 +125,24 @@ struct DecodedTrack {
   std::shared_ptr<const RaceBackdrop> backdrop;  // optional on cartridges with a different map layout
 };
 
+// A recorded practice run of BS F-Zero Grand Prix 2, one record per two frames from the green light.
+struct GhostRun {
+  struct Record {
+    uint16_t x, y, heading, sprite;
+  };
+  std::vector<Record> records;  // empty: this cartridge has no ghost
+  int32_t machine = 0;
+  double timeSec = 0;
+};
+
 struct FZeroRomData {
   std::string title;
   int32_t regionCode;
   bool isPal;
+  bool satellaview;  // BS F-Zero Grand Prix 2
+  // The race clock counts 1.5 hundredths per 60 Hz frame on the Satellaview, not 1.67.
+  double clockRate = 1;
+  std::array<GhostRun, 5> ghosts;
   int32_t checksum;
   std::vector<MachinePhysics> machines;
   std::array<uint8_t, 32> brakeCurve;          // $02:CA96
@@ -141,8 +156,8 @@ struct FZeroRomData {
   std::array<int16_t, 24> magnetVecX;
   std::array<int16_t, 24> magnetVecY;
   std::vector<std::array<RGB, 16>> spritePalettes;  // all 8 from $0F:CD00
-  std::vector<TrackMetadata> trackList;             // all 15 Grand Prix tracks
-  std::vector<uint8_t> rawRom;                      // headerless ROM bytes
+  std::vector<TrackMetadata> trackList;             // 15 courses, 5 on the Satellaview
+  std::vector<uint8_t> rawRom;                      // headerless ROM bytes, BS tables at the European addresses
 
   // Decoded on demand and cached. The reference lives as long as this object.
   const DecodedTrack& decodeTrack(int32_t trackIndex) const;
@@ -177,6 +192,14 @@ inline constexpr std::array<TrackCatalogEntry, 15> TRACK_CATALOG{{
     {"FIRE FIELD", League::KING, 2, 4},
 }};
 
+inline constexpr std::array<TrackCatalogEntry, 5> BS_TRACK_CATALOG{{
+    {"MUTE CITY IV", League::ACE, 0, 0},
+    {"BIG BLUE II", League::ACE, 0, 1},
+    {"SAND STORM I", League::ACE, 0, 2},
+    {"SILENCE II", League::ACE, 0, 3},
+    {"SAND STORM II", League::ACE, 0, 4},
+}};
+
 inline constexpr std::array<std::string_view, 9> VENUE_NAMES{
     "Big Blue", "Silence", "Sand Ocean", "Port Town", "Death Wind",
     "Red Canyon", "Fire Field", "Mute City", "White Land",
@@ -191,6 +214,10 @@ RGB bgr555ToRgb(int32_t word);
 // parses or throws; decodeTrack() and the hull builders (rom/machine_hulls.h) throw too, so a
 // loader should decode every course and build every hull before it trusts a new ROM.
 FZeroRomData parseFZeroRom(std::span<const uint8_t> rawInput);
+
+// A run in the cartridge's format: up to a zero word, 8 bytes per record; `meta` is the time (BCD minutes,
+// seconds, hundredths) and the machine. Throws std::runtime_error on values the race cannot replay.
+GhostRun readGhostRun(std::span<const uint8_t> records, std::span<const uint8_t> meta);
 
 // Largest file accepted as a ROM: F-Zero is 512 KB; leave room for an overdump, refuse the rest.
 inline constexpr uintmax_t MAX_ROM_FILE_BYTES = 4 * 1024 * 1024 + 512;

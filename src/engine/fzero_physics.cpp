@@ -142,7 +142,7 @@ void stepPlayerPhysics(RacerState& racer, const PlayerInput& input, const FZeroR
     return;
   }
 
-  racer.raceTime += dtSeconds;
+  if (!racer.finished) racer.raceTime += dtSeconds;  // the clock stops at the line
 
   // 1. Sample current track tile & local track tangent
   const SurfaceSample sample = sampleTrackSurface(track, detonatedMines, racer.x, racer.y);

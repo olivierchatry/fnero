@@ -335,7 +335,7 @@ Hull machineHullFine(const FZeroRomData& rom, int paletteIndex, bool explosive) 
   const int res = FINE_HULL_RESOLUTION;
   Hull fine = paletteIndex < 4
                   ? trafficHullFine(rom.spritePalettes.at(paletteIndex), explosive, coarse, res)
-                  : sculptHull(paletteIndex - 4, rom.spritePalettes.at(paletteIndex),
+                  : sculptHull(paletteIndex - 4 + (rom.satellaview ? 4 : 0), rom.spritePalettes.at(paletteIndex),
                                decodeMachineSprites(rom.rawRom, paletteIndex - 4), res);
   fitToCoarseHull(fine, coarse, res);
   return fine;
@@ -350,7 +350,7 @@ const Hull& machineHull(const FZeroRomData& rom, int paletteIndex, bool explosiv
     } else {
       const int machine = paletteIndex - 4;
       model = std::make_shared<const Hull>(
-          sculptHull(machine, palette, decodeMachineSprites(rom.rawRom, machine)));
+          sculptHull(machine + (rom.satellaview ? 4 : 0), palette, decodeMachineSprites(rom.rawRom, machine)));
     }
   }
   return *model;

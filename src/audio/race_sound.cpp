@@ -47,7 +47,7 @@ Ports RaceSound::frame(const RaceSession& session, const std::vector<RaceEvent>&
   if (p.finished) return {7, 0, 0, 0};
 
   // $01 includes all four start signals. Let the green light ring out.
-  int32_t song = p.raceTime < 0.64 ? 1 : 6;
+  int32_t song = p.raceTime < (session.rom->satellaview ? 0.48 : 0.64) ? 1 : 6;  // 32 frames on both
   if (p.energy < LOW_ENERGY_THRESHOLD) {
     const int32_t period = p.energy < 0x100 ? 16 : 32;
     if (session.frameCount % period < 8) song |= 0x40;

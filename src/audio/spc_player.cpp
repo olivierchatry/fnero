@@ -41,7 +41,7 @@ SoundProgram readSoundProgram(std::span<const uint8_t> rom, const TrackMetadata*
   // $00:F7DE patches one byte in the driver's RAM when the venue changes.
   if (track) {
     // $9FBD uses an extended index for variants, including White Land II.
-    const int32_t venue = track->venueId, variant = track->variant;
+    const int32_t venue = track->descriptor & 15, variant = (track->descriptor >> 4) - 12;
     const int32_t key = venue >= 3 && venue != 6 && variant ? venue + variant + 4 : venue;
     const size_t selector = static_cast<size_t>(0x19e68 + key);
     if (venue < 0 || venue > 8 || selector >= rom.size()) throw std::runtime_error("Invalid SPC course selection");

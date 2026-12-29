@@ -10,12 +10,38 @@
 
 namespace fnero {
 
+namespace {
+// Write a sibling temp file and rename it over the original, so a failed or interrupted write
+// keeps the previous records (like a failed localStorage.setItem).
+bool replaceFile(const std::string& path, const std::string& content) {
+  const std::string tmp = path + ".tmp";
+  bool ok = false;
+  {
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    out << content;
+    out.flush();
+    ok = out.good();
+    out.close();
+    ok = ok && !out.fail();
+  }
+  std::error_code ec;
+  if (ok) std::filesystem::rename(tmp, path, ec);
+  if (!ok || ec) {
+    std::fprintf(stderr, "fnero: could not save %s (%s)\n", path.c_str(), ec ? ec.message().c_str() : "write failed");
+    std::error_code ignored;
+    if (!std::filesystem::is_directory(tmp, ignored)) std::filesystem::remove(tmp, ignored);
+    return false;
+  }
+  return true;
+}
+}  // namespace
+
 std::string formatTime(std::optional<double> sec) {
   if (!sec || !std::isfinite(*sec)) return "--'--\"--";
-  const double mins = std::floor(*sec / 60);
-  const double rem = std::fmod(*sec, 60);
-  const double secs = std::floor(rem);
-  const double cs = std::floor((rem - secs) * 100);
+  const double total = std::floor(*sec * 100 + 1e-6);  // the clock adds up steps that binary cannot hold exactly
+  const double mins = std::floor(total / 6000);
+  const double secs = std::floor(std::fmod(total, 6000) / 100);
+  const double cs = std::fmod(total, 100);
   char buf[64];
   std::snprintf(buf, sizeof buf, "%.0f'%02.0f\"%02.0f", mins, secs, cs);
   return buf;
@@ -61,6 +87,7 @@ const char* leagueName(League league) {
     case League::KNIGHT: return "KNIGHT";
     case League::QUEEN: return "QUEEN";
     case League::KING: return "KING";
+    case League::ACE: return "ACE";
   }
   return "";
 }
@@ -83,28 +110,9 @@ void BestLapStore::read() {
 
 bool BestLapStore::write() const {
   if (path_.empty()) return true;
-  // Write a sibling temp file and rename it over the original, so a failed or interrupted write
-  // keeps the previous records (like a failed localStorage.setItem).
-  const std::string tmp = path_ + ".tmp";
-  bool ok = false;
-  {
-    std::ofstream out(tmp, std::ios::trunc);
-    for (const auto& [k, v] : entries_) out << k << '=' << v << '\n';
-    out.flush();
-    ok = out.good();
-    out.close();
-    ok = ok && !out.fail();
-  }
-  std::error_code ec;
-  if (ok) std::filesystem::rename(tmp, path_, ec);
-  if (!ok || ec) {
-    std::fprintf(stderr, "fnero: could not save best laps to %s (%s)\n", path_.c_str(),
-                 ec ? ec.message().c_str() : "write failed");
-    std::error_code ignored;
-    if (!std::filesystem::is_directory(tmp, ignored)) std::filesystem::remove(tmp, ignored);
-    return false;
-  }
-  return true;
+  std::string text;
+  for (const auto& [k, v] : entries_) text += k + '=' + v + '\n';
+  return replaceFile(path_, text);
 }
 
 std::optional<double> BestLapStore::load(int32_t trackIdx) const {
@@ -124,6 +132,30 @@ void BestLapStore::saveIfFaster(int32_t trackIdx, std::optional<double> lapSec) 
     entries_[key(trackIdx)] = jsToFixed(*lapSec, 3);
     if (!write()) entries_ = before;  // setItem threw: storage keeps the old value
   }
+}
+
+std::optional<GhostRun> loadGhost(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  std::vector<uint8_t> bytes(4 + 0xfefc);  // the most the cartridge has room for
+  in.read(reinterpret_cast<char*>(bytes.data()), std::streamsize(bytes.size()));
+  bytes.resize(size_t(in.gcount()));
+  if (bytes.size() < 12) return std::nullopt;
+  try {
+    return readGhostRun(std::span(bytes).subspan(4), std::span(bytes).first(4));
+  } catch (const std::exception& err) {
+    std::fprintf(stderr, "fnero: ignored %s (%s)\n", path.c_str(), err.what());
+    return std::nullopt;
+  }
+}
+
+bool saveGhost(const std::string& path, const GhostRun& run) {
+  const int cs = int(run.timeSec * 100 + 1e-6);
+  std::string bytes;
+  for (const int v : {cs / 6000, cs / 100 % 60, cs % 100}) bytes += char(v / 10 << 4 | v % 10);
+  bytes += char(run.machine);
+  for (const GhostRun::Record& r : run.records)
+    for (const uint16_t v : {r.x, r.y, r.heading, r.sprite}) bytes += char(v & 255), bytes += char(v >> 8);
+  return replaceFile(path, bytes);
 }
 
 RaceResultView buildRaceResult(const RacerState& p, GameMode mode, const TrackMetadata& track,

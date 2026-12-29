@@ -17,7 +17,9 @@ constexpr size_t kBigDigitTop = 0x78aa0;   // 8x16 time / rank digits, 2bpp
 constexpr size_t kBigDigitBottom = 0x78ba0;
 constexpr size_t kMinuteMark = 0x78d20, kSecondMark = 0x642ac;
 constexpr size_t kSJet = 0x78842;          // 3bpp + mask
+constexpr size_t kCursor = 0x78904;        // the ▶ cursor, 3bpp + mask
 constexpr size_t kSpareIcon = 0x46aa0;     // 16x16 per machine bank
+constexpr size_t kBestLabel = 0x64270, kGhostLabel = 0x6b400;  // Satellaview practice, 2bpp
 constexpr int kSafeCutoffs[] = {3, 5, 7, 10, 15};
 
 // The READY and GO!! signs: 3bpp tiles whose fourth plane is the outline mask, row by row.
@@ -70,52 +72,48 @@ void bigDigit(SnesCanvas& c, std::span<const uint8_t> rom, int x, int y, int d, 
 }
 
 // The course in a 32x64 box: its checkpoint line in white on a black rim, turned a quarter like the
-// cartridge's (world east points up), and the player's dot.
-// ponytail: one static cache rebuilt when the track changes; the HUD shows one race at a time.
-void minimap(SnesCanvas& c, int x, int y, const RaceSession& s) {
+// cartridge's (world east points up), and the dots of the ghost and the player.
+void minimap(SnesCanvas& c, int x, int y, const DecodedTrack& tr, std::span<const RacerState> racers) {
   constexpr int W = 32, H = 64;
-  static const DecodedTrack* cached = nullptr;
-  static std::array<uint8_t, W * H> mask{};  // 0 empty, 1 line, 2 rim
-  static double sc = 1, ox = 0, oy = 0, minY = 0, maxX = 0;
-  const DecodedTrack& tr = *s.track;
-  auto to = [&](double wx, double wy) { return std::pair<int, int>{int(ox + (wy - minY) * sc), int(oy + (maxX - wx) * sc)}; };
-  if (cached != &tr && !tr.checkpoints.empty()) {
-    cached = &tr;
-    mask.fill(0);
-    double minX = 1e9, maxY = -1e9;
-    minY = 1e9, maxX = -1e9;
-    for (const auto* cps : {&tr.checkpoints, &tr.altCheckpoints})
-      for (const Checkpoint& p : *cps)
-        minX = std::min(minX, double(p.x)), maxX = std::max(maxX, double(p.x)), minY = std::min(minY, double(p.y)), maxY = std::max(maxY, double(p.y));
-    sc = std::min((W - 5) / std::max(1.0, maxY - minY), (H - 5) / std::max(1.0, maxX - minX));
-    ox = (W - 1 - (maxY - minY) * sc) / 2, oy = (H - 1 - (maxX - minX) * sc) / 2;
-    auto set = [&](int px, int py, uint8_t m) {
-      if (px >= 0 && py >= 0 && px < W && py < H && mask[size_t(py * W + px)] < m) mask[size_t(py * W + px)] = m;
-    };
-    for (const auto* cps : {&tr.checkpoints, &tr.altCheckpoints})
-      for (size_t i = 0; i < cps->size(); i++) {
-        const Checkpoint &p = (*cps)[i], &q = (*cps)[(i + 1) % cps->size()];
-        if (cps == &tr.altCheckpoints && i + 1 == cps->size()) break;  // a branch, not a loop
-        const auto [ax, ay] = to(p.x, p.y);
-        const auto [bx, by] = to(q.x, q.y);
-        const int n = std::max({std::abs(bx - ax), std::abs(by - ay), 1});
-        for (int k = 0; k <= n; k++) set(ax + (bx - ax) * k / n, ay + (by - ay) * k / n, 1);
-      }
-    for (int py = 0; py < H; py++)
-      for (int px = 0; px < W; px++)
-        if (mask[size_t(py * W + px)] == 1)
-          for (int dy = -1; dy <= 1; dy++)
-            for (int dx = -1; dx <= 1; dx++)
-              if (px + dx >= 0 && py + dy >= 0 && px + dx < W && py + dy < H && !mask[size_t((py + dy) * W + px + dx)])
-                mask[size_t((py + dy) * W + px + dx)] = 2;
-  }
+  if (tr.checkpoints.empty()) return;
+  std::array<uint8_t, W * H> mask{};  // 0 empty, 1 line, 2 rim
+  double minX = 1e9, minY = 1e9, maxX = -1e9, maxY = -1e9;
+  for (const auto* cps : {&tr.checkpoints, &tr.altCheckpoints})
+    for (const Checkpoint& p : *cps)
+      minX = std::min(minX, double(p.x)), maxX = std::max(maxX, double(p.x)), minY = std::min(minY, double(p.y)), maxY = std::max(maxY, double(p.y));
+  const double sc = std::min((W - 5) / std::max(1.0, maxY - minY), (H - 5) / std::max(1.0, maxX - minX));
+  const double ox = (W - 1 - (maxY - minY) * sc) / 2, oy = (H - 1 - (maxX - minX) * sc) / 2;
+  const auto to = [&](double wx, double wy) { return std::pair<int, int>{int(ox + (wy - minY) * sc), int(oy + (maxX - wx) * sc)}; };
+  const auto set = [&](int px, int py, uint8_t m) {
+    if (px >= 0 && py >= 0 && px < W && py < H && mask[size_t(py * W + px)] < m) mask[size_t(py * W + px)] = m;
+  };
+  for (const auto* cps : {&tr.checkpoints, &tr.altCheckpoints})
+    for (size_t i = 0; i < cps->size(); i++) {
+      const Checkpoint &p = (*cps)[i], &q = (*cps)[(i + 1) % cps->size()];
+      if (cps == &tr.altCheckpoints && i + 1 == cps->size()) break;  // a branch, not a loop
+      const auto [ax, ay] = to(p.x, p.y);
+      const auto [bx, by] = to(q.x, q.y);
+      const int n = std::max({std::abs(bx - ax), std::abs(by - ay), 1});
+      for (int k = 0; k <= n; k++) set(ax + (bx - ax) * k / n, ay + (by - ay) * k / n, 1);
+    }
+  for (int py = 0; py < H; py++)
+    for (int px = 0; px < W; px++)
+      if (mask[size_t(py * W + px)] == 1)
+        for (int dy = -1; dy <= 1; dy++)
+          for (int dx = -1; dx <= 1; dx++)
+            if (px + dx >= 0 && py + dy >= 0 && px + dx < W && py + dy < H && !mask[size_t((py + dy) * W + px + dx)])
+              mask[size_t((py + dy) * W + px + dx)] = 2;
   for (int py = 0; py < H; py++)
     for (int px = 0; px < W; px++)
       if (const uint8_t m = mask[size_t(py * W + px)]) c.pixel(x + px, y + py, m == 1 ? 0xffffffffu : 0xff000000u);
-  const auto [px, py] = to(s.player->x, s.player->y);
-  c.fill(x + px - 1, y + py - 2, 2, 4, 0xff000000u);
-  c.fill(x + px - 2, y + py - 1, 4, 2, 0xff000000u);
-  c.fill(x + px - 1, y + py - 1, 2, 2, snesColor(0x7e8c));
+  for (const bool player : {false, true})
+    for (const RacerState& r : racers) {
+      if (player ? !r.isPlayer : !r.isGhost) continue;
+      const auto [px, py] = to(r.x, r.y);
+      c.fill(x + px - 1, y + py - 2, 2, 4, 0xff000000u);
+      c.fill(x + px - 2, y + py - 1, 4, 2, 0xff000000u);
+      c.fill(x + px - 1, y + py - 1, 2, 2, snesColor(player ? 0x7e8c : 0x5ad6));
+    }
 }
 
 std::array<SnesPalette, 4> hudPalettes(std::span<const uint8_t> rom) {
@@ -132,6 +130,22 @@ std::array<SnesPalette, 8> objPalettes(std::span<const uint8_t> rom) {
 void drawScore(SnesCanvas& c, std::span<const uint8_t> rom, int score, const SnesPalette& p) {
   score = std::clamp(score, 0, 99999);
   for (int i = 0; i < 5; i++) hudTile(c, rom, (2 + i) * 8, 24, (score / int(std::pow(10, 4 - i))) % 10, p);
+}
+
+// Score, RANK, SAFE
+void drawStanding(SnesCanvas& c, std::span<const uint8_t> rom, const SnesHudView& v, const std::array<SnesPalette, 4>& hp,
+                  const std::array<SnesPalette, 8>& op) {
+  drawScore(c, rom, v.score, hp[2]);
+  for (int i = 0; i < 3; i++) hudTile(c, rom, (2 + i) * 8, 40, 0x2c + i, hp[1]);
+  const int rank = std::clamp(v.rank, 1, 99);
+  if (rank >= 10) bigDigit(c, rom, 20, 48, rank / 10, op[0]);
+  bigDigit(c, rom, 28, 48, rank % 10, op[0]);
+  if (const int* k = std::find(std::begin(kSafeCutoffs), std::end(kSafeCutoffs), v.safeCutoff); k != std::end(kSafeCutoffs)) {
+    hudTile(c, rom, 48, 32, 0x2f, hp[3]);
+    hudTile(c, rom, 56, 32, 0x30, hp[3]);
+    hudTile(c, rom, 48, 40, 0x31, hp[3]);
+    hudTile(c, rom, 56, 40, 0x32 + int(k - std::begin(kSafeCutoffs)), hp[3]);
+  }
 }
 
 void drawSpares(SnesCanvas& c, std::span<const uint8_t> rom, int spares, int machine) {
@@ -235,17 +249,14 @@ void drawSnesHud(SnesCanvas& c, const FZeroRomData& data, const SnesHudView& v, 
   const auto hp = hudPalettes(rom);
   const auto op = objPalettes(rom);
 
-  // Score, RANK, SAFE
-  drawScore(c, rom, v.score, hp[2]);
-  for (int i = 0; i < 3; i++) hudTile(c, rom, lx + (2 + i) * 8, 40, 0x2c + i, hp[1]);
-  const int rank = std::clamp(v.rank, 1, 99);
-  if (rank >= 10) bigDigit(c, rom, lx + 20, 48, rank / 10, op[0]);
-  bigDigit(c, rom, lx + 28, 48, rank % 10, op[0]);
-  if (const int* k = std::find(std::begin(kSafeCutoffs), std::end(kSafeCutoffs), v.safeCutoff); k != std::end(kSafeCutoffs)) {
-    hudTile(c, rom, lx + 48, 32, 0x2f, hp[3]);
-    hudTile(c, rom, lx + 56, 32, 0x30, hp[3]);
-    hudTile(c, rom, lx + 48, 40, 0x31, hp[3]);
-    hudTile(c, rom, lx + 56, 40, 0x32 + int(k - std::begin(kSafeCutoffs)), hp[3]);
+  if (data.satellaview && s.mode == GameMode::practice) {  // BEST or GHOST, and its time
+    const size_t label = s.ghost ? kGhostLabel : kBestLabel;
+    for (int i = 0; i < 3; i++) c.romTile((4 + i) * 8, 23, rom, label + size_t(i) * 16, TileFormat::bpp2, hp[0]);
+    const int cs = std::min(int(v.recordSec * 100 + 1e-6), 59999);
+    const int line[] = {cs / 6000, 0x2a, cs / 1000 % 6, cs / 100 % 10, 0x2b, cs / 10 % 10, cs % 10};
+    for (int i = 0; i < 7; i++) hudTile(c, rom, (2 + i) * 8, 32, line[i], hp[2]);
+  } else {
+    drawStanding(c, rom, v, hp, op);
   }
 
   // POWER bar: 8 tiles of 8 px, each showing 8 - (tile - 0x10) px of energy, mirrored below. The
@@ -270,8 +281,8 @@ void drawSnesHud(SnesCanvas& c, const FZeroRomData& data, const SnesHudView& v, 
   hudTile(c, rom, rx + 29 * 8, 40, 0x0f, hp[2]);
 
   // Time M'SS"CC
-  const double sec = std::max(0.0, v.raceTimeSec);
-  const int mins = std::min(9, int(sec / 60)), secs = int(std::fmod(sec, 60)), cs = int((sec - std::floor(sec)) * 100);
+  const int total = int(std::max(0.0, v.raceTimeSec) * 100 + 1e-6);
+  const int mins = std::min(9, total / 6000), secs = total / 100 % 60, cs = total % 100;
   bigDigit(c, rom, rx + 184, 48, mins, op[2]);
   c.romTile(rx + 192, 48, rom, kMinuteMark, TileFormat::bpp2, op[2]);
   bigDigit(c, rom, rx + 200, 48, secs / 10, op[2]);
@@ -280,7 +291,7 @@ void drawSnesHud(SnesCanvas& c, const FZeroRomData& data, const SnesHudView& v, 
   bigDigit(c, rom, rx + 224, 48, cs / 10, op[2]);
   bigDigit(c, rom, rx + 232, 48, cs % 10, op[2]);
 
-  minimap(c, lx + 16, by + 152, s);
+  minimap(c, lx + 16, by + 152, *s.track, s.racers);
 
   // Spare machines and S-jet reserves
   if (v.spares >= 0) drawSpares(c, rom, v.spares, v.machine);
@@ -288,7 +299,7 @@ void drawSnesHud(SnesCanvas& c, const FZeroRomData& data, const SnesHudView& v, 
     c.tile(rx + 208 + i * 8, by + 208, maskedTile(rom, kSJet), op[i < v.boostCharges ? 3 : 2]);
 
   // Signs and announcements. The pause question takes the place of GO!!
-  const int goFrame = int(std::lround(s.player->raceTime * s.tickRateHz));
+  const int goFrame = int(std::lround(s.player->raceTime * s.tickRateHz / s.rom->clockRate));
   const int goX = cx + 96 - signShift(kGoShift, goFrame), bangX = cx + 144 - signShift(kBangShift, goFrame);
   if (!s.raceStarted && s.frameCount > 0) {
     for (int row = 0; row < 2; row++)
@@ -302,6 +313,21 @@ void drawSnesHud(SnesCanvas& c, const FZeroRomData& data, const SnesHudView& v, 
   } else if (!v.banner.empty()) {
     raceText(c, rom, cx + 128 - int(v.banner.size()) * 4, cy + 83, v.banner, op[0]);  // as "2. BIG BLUE"
   }
+}
+
+void drawSnesCourseSelect(SnesCanvas& c, const FZeroRomData& data, int track, double t) {
+  const std::span<const uint8_t> rom = data.rawRom;
+  const int cx = (c.width() - 256) / 2, cy = (c.height() - 224) / 2;
+  const auto op = objPalettes(rom);
+  const std::string name = std::to_string(track + 1) + ". " + data.trackList[size_t(track)].name;
+  const int x = cx + 128 - int(name.size()) * 4;
+  raceText(c, rom, cx + 76, cy + 48, "COURSE SELECT", op[2]);
+  raceText(c, rom, x, cy + 83, name, op[0]);
+  if (std::fmod(t, 0.5) < 0.25) {  // the cartridge says PUSH SELECT; here left and right change the course
+    c.tile(x - 16, cy + 87, maskedTile(rom, kCursor), op[3], true);
+    c.tile(x + int(name.size()) * 8 + 8, cy + 87, maskedTile(rom, kCursor), op[3]);
+  }
+  minimap(c, 16, c.height() - 224 + 152, data.decodeTrack(track), {});
 }
 
 void drawSnesPause(SnesCanvas& c, const FZeroRomData& data, bool yes, double t) {
@@ -334,7 +360,7 @@ void drawSnesResult(SnesCanvas& c, const FZeroRomData& data, const SnesResultVie
         raceText(c, rom, cx + 92, cy + 83, "GAME OVER", op[1]);
         break;
       }
-      c.tile(cx + 80, cy + (v.tryAgain ? 92 : 132), maskedTile(rom, 0x78904), op[3]);  // the ▶ cursor
+      c.tile(cx + 80, cy + (v.tryAgain ? 92 : 132), maskedTile(rom, kCursor), op[3]);
       raceText(c, rom, cx + 96, cy + 88, "TRY AGAIN", op[v.tryAgain ? 3 : 1]);
       raceText(c, rom, cx + 96, cy + 128, "END GAME", op[v.tryAgain ? 1 : 3]);
       break;

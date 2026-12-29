@@ -45,6 +45,13 @@ class BestLapStore {
   std::map<std::string, std::string> entries_;
 };
 
+/**
+ * The player's own ghost run, which BS F-Zero Grand Prix 2 keeps in its memory pack. The file holds the
+ * cartridge's four bytes of time and machine, then its records. A missing or damaged file has no run.
+ */
+std::optional<GhostRun> loadGhost(const std::string& path);
+bool saveGhost(const std::string& path, const GhostRun& run);  // false (and the file untouched) on any error
+
 /** Grand Prix championship state (gpRaceOffset, gpSpareMachines, gpScore). */
 struct GrandPrixState {
   int32_t raceOffset = 0;  // 0..4 inside the current league

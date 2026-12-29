@@ -204,10 +204,10 @@ void solveHullContacts(const FZeroRomData& rom, std::vector<RacerState>& racers,
     bool moved = false;
     for (size_t i = 0; i < racers.size(); i++) {
       RacerState& a = racers[i];
-      if (a.exploded || a.aiPending) continue;
+      if (a.exploded || a.aiPending || a.isGhost) continue;
       for (size_t j = i + 1; j < racers.size(); j++) {
         RacerState& b = racers[j];
-        if (b.exploded || b.aiPending) continue;
+        if (b.exploded || b.aiPending || b.isGhost) continue;
         const auto hit = hullContact(rom, a, b, poses);
         if (hit && resolve(a, b, *hit)) moved = true;
         if (a.exploded) break;

@@ -302,6 +302,8 @@ void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEv
     }
     VoxelHovercraftRig& rig = *slot.rig;
     rig.pinFine = r.isPlayer;  // Task 12: the player's own machine never drops to the coarse hull
+    rig.ghost = r.isGhost;
+    rig.shadowMat.opacity = r.isGhost ? 0.25f : 0.6f;
 
     rig.root.visible = !r.exploded && !(r.isPlayer && (cameraMode == CameraMode::cockpit || hidePlayer));
 
@@ -348,8 +350,8 @@ void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEv
     }
     const glm::dvec3 moved = slot.flown ? centre - *slot.flown : glm::dvec3(0.0);
     slot.flown = centre;
-    // The hidden title-screen player pushes no air either, or the fog parts around nothing.
-    if (r.exploded || (r.isPlayer && hidePlayer)) slot.flown.reset();
+    // The hidden title-screen player and a ghost push no air either, or the fog parts around nothing.
+    if (r.exploded || r.isGhost || (r.isPlayer && hidePlayer)) slot.flown.reset();
     else {
       // Wings bite harder in a turn, the lower one most.
       const double lift = std::clamp(pose.speed / 0x0900 * 1.6 - 0.4, 0.0, 1.0) * (isSuperBoost ? 1.3 : 1.0);
@@ -589,6 +591,7 @@ void FZeroVoxelScene::render(const std::vector<VolumeLight>& volumeLights, bool 
     machines_.drawTransparent(pass, hdr, renderer_, camera, rigs, [&] {
       if (env) env->drawTransparent(pass, hdr, renderer_);
       if (currentTrackMesh_) gateMirror_.draw(pass, currentTrackMesh_->startGate);
+      for (const VoxelHovercraftRig* rig : rigs) machines_.drawGhost(pass, hdr, renderer_, *rig);
     });
   }
 

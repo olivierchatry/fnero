@@ -10,8 +10,13 @@ namespace {
 
 // The cartridge's $01 cue plays all four signals on the SPC's own clock: at 0.22, 1.32, 2.45 and 3.56 s when
 // it follows the arrival jingle. GO shows 178 PAL frames after the cue.
-constexpr double COUNTDOWN_INTERVAL = 1.116;
-constexpr double GREEN_LIGHT_SECONDS = 3.56;
+struct Countdown {
+  double green, interval, late;  // seconds; the last signal sounds `late` after the start
+};
+constexpr Countdown COUNTDOWN{3.56, 1.116, 0};
+// The Satellaview counts the same 178 frames at 60 Hz. Its song sounds at 0.19, 1.21, 2.23 and 3.25 s.
+constexpr Countdown BS_COUNTDOWN{178 / 60.0, 1.025, 0.288};
+const Countdown& countdownOf(const FZeroRomData& rom) { return rom.satellaview ? BS_COUNTDOWN : COUNTDOWN; }
 
 // Offsets from the starting line observed on the PAL opening grids.
 // Rows and columns both use the ROM machine order. Use a fixed stagger
@@ -23,6 +28,9 @@ constexpr int32_t GRID_BACK[4][4] = {
     {26, 32, 40, 18},
 };
 constexpr int32_t GRID_LANE[4] = {-16, 16, 48, -48};
+constexpr int32_t RIVAL_ORDER[4] = {2, 1, 0, 3};
+// BS F-Zero Grand Prix 2 lines up on the same grid with its machines one place along.
+int32_t gridRow(const FZeroRomData& rom, int32_t machine) { return rom.satellaview ? (machine + 1) & 3 : machine; }
 
 RacerState* findPlayer(std::vector<RacerState>& racers) {
   for (RacerState& r : racers) {
@@ -107,6 +115,42 @@ void resolveCarCollisions(RaceSession& session, std::vector<RaceEvent>& events) 
   });
 }
 
+// $02:FE19: every second frame from the green light on. The cartridge stores the player's position after
+// the move, then shows the ghost at the record of the same frame. In between, ours is halfway.
+void stepGhost(RaceSession& s, int32_t tick) {
+  RacerState& player = *s.player;
+  if (tick % 2 == 0 && !player.finished && !player.exploded) {
+    s.recording.records.push_back({uint16_t(player.x), uint16_t(player.y), uint16_t(player.heading),
+                                   uint16_t(player.z > 0 ? std::min(65535.0, 0x800 + player.z * 256) : 0x500)});
+  }
+  RacerState& g = s.racers[1];
+  const auto& run = s.ghost->records;
+  const size_t at = size_t(tick) / 2;
+  if (at >= run.size()) {  // it stops where it crossed the line
+    g.speed = 0;
+    g.throttleHeld = false;
+    g.finished = true;
+  } else {
+    const GhostRun::Record &a = run[at], &b = run[std::min(run.size() - 1, at + size_t(tick % 2))];
+    const auto between = [](double from, double to) { return std::abs(to - from) > 256 ? to : (from + to) / 2; };
+    const double x = between(a.x, b.x), y = between(a.y, b.y), heading = g.heading;
+    g.vx = x - g.x, g.vy = y - g.y;
+    if (std::abs(g.vx) > 256) g.vx = 0;  // it drove over the edge of the world
+    if (std::abs(g.vy) > 256) g.vy = 0;
+    g.x = x, g.y = y;
+    g.z = std::max(0.0, ((a.sprite + b.sprite) / 2.0 - 0x800) / 256);  // up to $0800 the hull only bobs
+    g.airborne = g.z > 0;
+    g.heading = wrapAngle16(a.heading + signedAngleDiff16(b.heading, a.heading) / 2);
+    g.moveAngle = g.visualHeading = g.heading;
+    const double turn = signedAngleDiff16(g.heading, heading) / 0x100;  // the record has no banking
+    g.visualRoll += (std::clamp(turn * 0.35, -0.5, 0.5) - g.visualRoll) * 0.12;
+    g.speed = int32_t(std::min(4096.0, std::hypot(g.vx, g.vy) * 256));
+    g.throttleHeld = true;  // for its engines: the record has no buttons
+  }
+  // $E817: first until the clock passes the ghost's time.
+  player.rank = player.raceTime <= s.ghost->timeSec + 1e-6 ? 1 : 2;
+}
+
 }  // namespace
 
 RaceSession::RaceSession(GameMode mode, Difficulty difficulty, const DecodedTrack& track, const FZeroRomData& rom,
@@ -121,17 +165,25 @@ RaceSession::RaceSession(GameMode mode, Difficulty difficulty, const DecodedTrac
       tickRateHz(tickRateHz) {}
 
 RaceSession createRaceSession(const FZeroRomData& rom, int32_t trackIndex, int32_t playerMachineIndex, GameMode mode,
-                              Difficulty difficulty, std::optional<int32_t> tickRate, bool practiceRival) {
+                              Difficulty difficulty, std::optional<int32_t> tickRate, bool practiceRival,
+                              std::optional<int32_t> rivalMachine) {
   const int32_t tickRateHz = tickRate.value_or(rom.isPal ? 50 : 60);
   const DecodedTrack& track = rom.decodeTrack(trackIndex);
   std::vector<RacerState> racers;
 
   const bool practice = mode == GameMode::practice;
   const int32_t totalRacers = mode == GameMode::grand_prix ? 5 : practiceRival ? 2 : 1;
+  const GhostRun* ghost = nullptr;
+  if (practice && practiceRival && rivalMachine == GHOST_RIVAL) {
+    if (size_t(trackIndex) < rom.ghosts.size() && !rom.ghosts[trackIndex].records.empty()) ghost = &rom.ghosts[trackIndex];
+    rivalMachine = ghost ? ghost->machine : playerMachineIndex;
+  }
   std::vector<int32_t> rivalHeroIndices;
-  for (const int32_t m : {2, 1, 0, 3}) {
+  for (const int32_t row : RIVAL_ORDER) {
+    const int32_t m = rom.satellaview ? (row + 3) & 3 : row;
     if (m != playerMachineIndex) rivalHeroIndices.push_back(m);
   }
+  if (practice && rivalMachine) rivalHeroIndices = {*rivalMachine};
 
   // The three primary opponents occupy CPU slots 0–2 in Grand Prix.
   for (int32_t slot = 0; slot < totalRacers; slot++) {
@@ -147,14 +199,15 @@ RaceSession createRaceSession(const FZeroRomData& rom, int32_t trackIndex, int32
     // $D393 starts practice just behind the line. $D3F6 puts a single
     // Grand Prix bumper 352 pixels back, centered on the road.
     const bool front = mode == GameMode::grand_prix && slot < 4;
-    const int32_t backDist = front ? GRID_BACK[playerMachineIndex][machineIdx] : slot == 4 ? 352 : 16;
-    const int32_t practiceLane = practiceRival ? (isPlayer ? 17 : -16) : 0;
-    const int32_t lane = practice ? practiceLane : front ? GRID_LANE[machineIdx] : 0;
+    const int32_t backDist = front ? GRID_BACK[gridRow(rom, playerMachineIndex)][gridRow(rom, machineIdx)] : slot == 4 ? 352 : 16;
+    const int32_t practiceLane = practiceRival && !ghost ? (isPlayer ? 17 : -16) : 0;
+    const int32_t lane = practice ? practiceLane : front ? GRID_LANE[gridRow(rom, machineIdx)] : 0;
 
     RacerState racer;
     racer.id = slot;
     racer.isPlayer = isPlayer;
-    racer.isHeroRival = isHeroRival;
+    racer.isHeroRival = isHeroRival && !ghost;
+    racer.isGhost = isHeroRival && ghost;
     racer.machineIndex = machineIdx;
     racer.paletteIndex = paletteIndex;
     racer.name = name;
@@ -211,7 +264,7 @@ RaceSession createRaceSession(const FZeroRomData& rom, int32_t trackIndex, int32
     racer.progressScore = -backDist / 100.0;
     if (front) {
       int32_t closer = 0;
-      for (const int32_t d : GRID_BACK[playerMachineIndex]) closer += d < backDist;
+      for (const int32_t d : GRID_BACK[gridRow(rom, playerMachineIndex)]) closer += d < backDist;
       racer.rank = 1 + closer;
     } else {
       racer.rank = slot + 1;
@@ -232,9 +285,11 @@ RaceSession createRaceSession(const FZeroRomData& rom, int32_t trackIndex, int32
 
   RaceSession session(mode, difficulty, track, rom, std::move(racers), tickRateHz);
   for (const RacerState& racer : session.racers) {
-    if (!racer.isPlayer) session.drivers.emplace(racer.id, CpuDriver(rom, track, racer, difficulty, practice));
+    if (!racer.isPlayer && !racer.isGhost) session.drivers.emplace(racer.id, CpuDriver(rom, track, racer, difficulty, practice));
   }
-  session.countdownFrames = static_cast<int32_t>(jsRound(tickRateHz * GREEN_LIGHT_SECONDS));
+  session.countdownFrames = static_cast<int32_t>(jsRound(tickRateHz * countdownOf(rom).green));
+  session.ghost = ghost;
+  session.recording.machine = playerMachineIndex;
   session.countdownPhase = 4;
   return session;
 }
@@ -244,7 +299,7 @@ std::vector<RaceEvent> stepRaceSession(RaceSession& session, const PlayerInput& 
   if (session.paused) return events;
 
   session.frameCount++;
-  const double dt = 1.0 / session.tickRateHz;
+  const double dt = session.rom->clockRate / session.tickRateHz;
   RacerState& player = *session.player;
 
   // Handle 3-2-1-GO countdown
@@ -257,8 +312,9 @@ std::vector<RaceEvent> stepRaceSession(RaceSession& session, const PlayerInput& 
       session.gridRevs = std::max(0, std::min(0x7ff, session.gridRevs + gain));
     }
     session.countdownFrames--;
-    const int32_t newPhase =
-        static_cast<int32_t>(std::ceil(session.countdownFrames / (session.tickRateHz * COUNTDOWN_INTERVAL)));
+    const Countdown& cd = countdownOf(*session.rom);
+    const int32_t newPhase = static_cast<int32_t>(
+        std::ceil((session.countdownFrames + session.tickRateHz * cd.late) / (session.tickRateHz * cd.interval)));
     if (newPhase < session.countdownPhase && newPhase > 0) {
       session.countdownPhase = newPhase;
       events.push_back(RaceEvent{RaceEventType::countdown_tick, player.x, player.y, 0, player.id, {}, {}, {}});
@@ -289,6 +345,7 @@ std::vector<RaceEvent> stepRaceSession(RaceSession& session, const PlayerInput& 
   stepPlayerPhysics(player, effectiveInput, *session.rom, *session.track, session.detonatedMines, events, dt, course);
 
   resolveCarCollisions(session, events);
+  if (session.ghost) stepGhost(session, session.raceTicks++);
   if (player.lap > prevPlayerLap) player.lapRanks.push_back(player.rank);
 
   // Check Grand Prix Rank-Out on Lap Crossing ($00:9AA5)

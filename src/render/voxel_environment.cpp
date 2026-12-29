@@ -190,9 +190,18 @@ VenueTheme getVenueTheme(int venueId, int variant) {
       return {0x2688e8, 0xabeeff, 0xfff7e2, 0x62a8e8, 0x0b64b8, 0x1a8be0,
               {0x2a6680, 0x3b8098, 0x6c8ca0, 0xc8d8e6}, 0x66f0ff, VenueStyle::ocean};
     case 1:  // Silence
+      if (variant == 3)  // Silence II (Satellaview): towers with lime windows in a violet haze
+        return {0x1a0830, 0x5b2f78, 0xffb6d0, 0x583a86, 0x160a2c, 0x2c1658,
+                {0x2a1c48, 0x3b2866, 0x1c1232, 0x4c3680}, 0xd6e24a, VenueStyle::silence};
       return {0x050714, 0x0c1028, 0x99b8ff, 0x2d3866, 0x080b18, 0x131932,
               {0x1b2038, 0x262e4d, 0x14182a, 0x353f64}, 0x00ffe5, VenueStyle::silence};
     case 2:  // Sand Ocean
+      if (variant == 3)  // Sand Storm I (Satellaview): ochre dunes under an orange sky
+        return {0xd86a18, 0xe8b45c, 0xffd890, 0xb87838, 0xa86c1a, 0xc08426,
+                {0x9c6020, 0xc48830, 0x784814, 0xd8a044}, 0xffc848, VenueStyle::desert};
+      if (variant == 4)  // Sand Storm II (Satellaview): red-brown dunes at dusk
+        return {0x2c1606, 0x7c5230, 0xffb070, 0x74503a, 0x5a2c10, 0x743c16,
+                {0x5c3018, 0x7a4622, 0x40200e, 0x8e5a30}, 0xffa844, VenueStyle::desert};
       return {0xee8a38, 0xffd180, 0xffe4aa, 0xc27b48, 0xc47b34, 0xd99345,
               {0xb5682a, 0xd48b3e, 0x8f4c1e, 0xe2a85c}, 0xffd066, VenueStyle::desert};
     case 3:  // Port Town

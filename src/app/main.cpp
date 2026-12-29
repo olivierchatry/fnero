@@ -5,7 +5,8 @@
 //   fnero [rom.sfc]                     ROM: argument, else env FNERO_ROM, else rom/F-Zero (Europe).sfc
 //                                       in the current directory, else next to the executable, else the
 //                                       build-time default (FNERO_DEFAULT_ROM), else the drop-file overlay.
-//   --autoplay <track>                  skip the menu: Grand Prix race on track 0..14 driven by the
+//   --autoplay <track>                  skip the menu: Grand Prix race on track 0..14 (0..4 with BS F-Zero
+//                                       Grand Prix 2) driven by the
 //                                       test autopilot (tests/simulation_test.cpp)
 //   --machine <0..3> --camera <chase|classic|cockpit> --difficulty <name> --practice
 //   --menu-tab practice                 open the menu on the Practice tab
@@ -25,6 +26,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -79,11 +81,6 @@ std::string upper(std::string s) {
   return s;
 }
 
-std::string fileName(const std::string& path) {
-  const size_t slash = path.find_last_of("/\\");
-  return slash == std::string::npos ? path : path.substr(slash + 1);
-}
-
 // The deterministic autopilot of tests/simulation_test.cpp ("matches the TS engine ..."): steer at the
 // checkpoint two ahead, brake into hairpins, bank on sharp turns, S-Jet every 600 ticks.
 PlayerInput autopilot(const RaceSession& s) {
@@ -112,25 +109,31 @@ class App {
         romDialog_(std::make_shared<RomDialogInbox>()),
         opt_(std::move(opt)),
         scene_(dev, 1, 1),
-        bestLaps_(opt_.frames > 0 ? std::string() : bestLapPath()),  // scripted runs: memory only
+        bestLaps_(savePath("best_laps.txt")),
         frame_(dev, {1, 1, dev.swapchainFormat, false}) {}
   ~App() { romDialog_->close(); }
   int run();
 
  private:
-  static std::string bestLapPath() {
-    char* pref = SDL_GetPrefPath("fnero", "fnero");
+  std::string savePath(const std::string& file) const {  // empty: scripted runs keep records in memory only
+    char* pref = capture() ? nullptr : SDL_GetPrefPath("fnero", "fnero");
     if (!pref) return {};
-    std::string path = std::string(pref) + "best_laps.txt";
+    std::string path = std::string(pref) + file;
     SDL_free(pref);
     return path;
   }
+  std::string ghostPath(size_t track) const { return savePath("bs_ghost_" + std::to_string(track + 1) + ".bin"); }
+  // The store's keys: the Satellaview's best laps are apart from the European ones, and its best races too.
+  int32_t bestLapId(int32_t track) const { return track + (rom_->satellaview ? 100 : 0); }
+  static int32_t bestRaceId(int32_t track) { return track + 200; }
+  int32_t lastCourse() const { return rom_ ? int32_t(rom_->trackList.size()) - 1 : 0; }
   bool capture() const { return opt_.frames > 0; }
 
   // main.ts
   void boot();
-  void loadRomFile(const std::string& path, const std::string& label);
-  void initializeRom(std::vector<uint8_t> bytes, const std::string& sourceLabel);
+  void loadRomFile(const std::string& path);
+  void initializeRom(const std::string& path);
+  void switchRom();
   void showPreview(std::unique_ptr<RaceSession> preview);
   void openMenu();
   void startRace(int32_t trackIdx, bool resetGp = false);
@@ -168,10 +171,13 @@ class App {
 
   // App State
   std::unique_ptr<FZeroRomData> rom_;
+  std::string romPath_;            // absolute
+  std::vector<std::string> roms_;  // the games Tab switches between
   GameMode selectedMode_ = GameMode::grand_prix;
   int32_t selectedLeague_ = 0;
   int32_t selectedTrackIndex_ = 0;
   int32_t selectedMachine_ = 0;
+  int32_t selectedRival_ = 0;  // SnesMenuState::rival
   Difficulty selectedDifficulty_ = Difficulty::standard;
   int32_t tickRateHz_ = 60;
   GrandPrixState gp_;
@@ -212,34 +218,58 @@ void App::showBanner(const std::string& text, double durationSec) {
   bannerVisible_ = true;
 }
 
-void App::loadRomFile(const std::string& path, const std::string& label) {
+void App::loadRomFile(const std::string& path) {
   // The size is checked before reading (a dropped multi-GB file is refused at once), and every
   // failure, reading included, keeps the previous ROM and scene (codex final review, 5 and 12).
   try {
-    initializeRom(readRomFile(path), label);
+    initializeRom(path);
   } catch (const std::exception& err) {
     romStatus_ = std::string("Error: ") + err.what();
     romOverlay_ = true;
   }
 }
 
-void App::initializeRom(std::vector<uint8_t> bytes, const std::string& sourceLabel) {
+// The next game of the rom/ folder. Files that turn out not to be F-Zero are passed over.
+void App::switchRom() {
+  const size_t n = roms_.size(), here = size_t(std::find(roms_.begin(), roms_.end(), romPath_) - roms_.begin());
+  for (size_t i = 1; i <= n; i++) {
+    const std::string path = roms_[here == n ? i - 1 : (here + i) % n];
+    if (path == romPath_) return;
+    try {
+      return initializeRom(path);
+    } catch (const std::exception& err) {
+      SDL_Log("fnero: skipped %s: %s", path.c_str(), err.what());
+    }
+  }
+}
+
+void App::initializeRom(const std::string& path) {
   // C++ only (codex final review, finding 5): stage the candidate. Everything that can reject a
-  // malformed ROM runs before anything is switched over: decoding all 15 courses (they stay
+  // malformed ROM runs before anything is switched over: decoding every course (they stay
   // cached, so a later race start or menu click cannot throw), building every hull, and the
   // preview session. A throw here leaves the previous ROM, session and scene untouched.
-  auto parsed = std::make_unique<FZeroRomData>(parseFZeroRom(bytes));
-  for (int32_t t = 0; t < 15; t++) parsed->decodeTrack(t);
+  auto parsed = std::make_unique<FZeroRomData>(parseFZeroRom(readRomFile(path)));
+  const int32_t courses = int32_t(parsed->trackList.size());
+  for (int32_t t = 0; t < courses; t++) parsed->decodeTrack(t);
   prewarmVoxelHovercrafts(*parsed);  // Task 12: every fine hull's meshes now, not on a menu or race frame
   const int32_t candidateHz = parsed->isPal ? 50 : 60;
-  auto preview = std::make_unique<RaceSession>(createRaceSession(*parsed, selectedTrackIndex_, selectedMachine_,
+  if (parsed->satellaview) {  // the player's own runs, where they beat the ones on the cartridge
+    for (size_t t = 0; t < parsed->ghosts.size(); t++)
+      if (std::optional<GhostRun> own = loadGhost(ghostPath(t)); own && own->timeSec < parsed->ghosts[t].timeSec)
+        parsed->ghosts[t] = std::move(*own);
+  }
+  const int32_t course = selectedTrackIndex_ < courses ? selectedTrackIndex_ : 0;
+  auto preview = std::make_unique<RaceSession>(createRaceSession(*parsed, course, selectedMachine_,
                                                                  GameMode::practice, Difficulty::standard, candidateHz, false));
 
   // Commit. The previous ROM stays alive until the session, scene and turntable have moved off it.
   std::unique_ptr<FZeroRomData> previous = std::move(rom_);
   std::unique_ptr<RaceSession> previousSession = std::move(activeSession_);
   rom_ = std::move(parsed);
-  const FZeroRomData& rom = *rom_;
+  std::error_code ec;
+  romPath_ = std::filesystem::canonical(path, ec).string();
+  selectedTrackIndex_ = course;
+  selectedLeague_ = course / 5;
   tickRateHz_ = candidateHz;
   romOverlay_ = false;
 
@@ -251,8 +281,8 @@ void App::initializeRom(std::vector<uint8_t> bytes, const std::string& sourceLab
   (void)previousSession;
 }
 
-// The course behind the title screen. It is not reloaded when the menu picks another one: building a course
-// takes a third of a second, and the select screen is opaque.
+// The course behind the title screen. It is not reloaded when the menu picks another one, except on the
+// Satellaview's course screen: building a course takes a third of a second, and the select screen is opaque.
 void App::showPreview(std::unique_ptr<RaceSession> preview) {
   // The scene holds references into the session: the old one stays alive until the scene moved on.
   scene_.loadRaceSession(*preview);
@@ -267,6 +297,8 @@ void App::openMenu() {
     audio_.unlock();  // no click needed first on the desktop: the title music starts with the menu
     audio_.load(rom_->rawRom);
   }
+  const char* base = SDL_GetBasePath();
+  roms_ = romFiles(romFolders(base ? base : "", FNERO_DEFAULT_ROM));
   hudVisible_ = false;
   pauseVisible_ = false;
   giveUpSince_ = -1;
@@ -276,6 +308,7 @@ void App::openMenu() {
 constexpr double kGiveUpSec = 0.66;  // from YES to the results: the audio engine's giveUp()
 constexpr double kLostSongSec = 1.4;  // from the explosion to the song of defeat: RaceSound
 constexpr double kWreckSec = 4.6;     // and to the results, for the wreck to burn out
+constexpr double kUnsetBestSec = 437.17;  // the Satellaview's BEST before a race is finished
 constexpr double kIntroSec = 3.7;  // the cartridge's 185 PAL frames, the length of its jingle
 
 void App::startRace(int32_t trackIdx, bool resetGp) {
@@ -291,8 +324,11 @@ void App::startRace(int32_t trackIdx, bool resetGp) {
   hudVisible_ = true;
   scene_.hidePlayer = false;
 
+  const bool choice = rom_->satellaview && selectedMode_ == GameMode::practice;
   auto session = std::make_unique<RaceSession>(createRaceSession(*rom_, trackIdx, selectedMachine_, selectedMode_,
-                                                                 selectedDifficulty_, tickRateHz_, true));
+                                                                 selectedDifficulty_, tickRateHz_,
+                                                                 !choice || selectedRival_ != ui::kNoRival,
+                                                                 choice ? std::optional(selectedRival_) : std::nullopt));
   scene_.loadRaceSession(*session);
   activeSession_ = std::move(session);
   sceneRendered_ = true;
@@ -331,7 +367,17 @@ void App::showRaceResult() {
   resultShown_ = true;
   const RaceSession& s = *activeSession_;
   const RacerState& p = *s.player;
-  bestLaps_.saveIfFaster(s.track->meta.index, p.bestLapTime);
+  const int32_t course = s.track->meta.index;
+  bestLaps_.saveIfFaster(bestLapId(course), p.bestLapTime);
+  if (rom_->satellaview && s.mode == GameMode::practice && p.finished && !p.exploded) {
+    bestLaps_.saveIfFaster(bestRaceId(course), p.raceTime);
+    if (s.ghost && p.rank == 1) {  // $02:FB0B: a run that beats the ghost takes its place
+      GhostRun run = s.recording;
+      run.machine = p.machineIndex, run.timeSec = p.raceTime;
+      if (const std::string path = ghostPath(size_t(course)); !path.empty()) saveGhost(path, run);
+      rom_->ghosts[size_t(course)] = std::move(run);
+    }
+  }
   RacerState counted = p;  // giving up costs a machine, as a rank-out does
   if (gaveUp_) counted.rankedOut = true;
   result_ = buildRaceResult(counted, s.mode, s.track->meta, rom_->trackList, rom_->machines[size_t(p.machineIndex)].name,
@@ -370,6 +416,11 @@ void App::updateHud(double dtSec) {
 }
 
 void App::frameLoop(double now) {
+  if (inMenu_ && activeSession_ && snesMenu_.screen() == ui::SnesMenu::Screen::course &&
+      activeSession_->track->meta.index != selectedTrackIndex_) {  // the course being chosen is the one behind
+    showPreview(std::make_unique<RaceSession>(createRaceSession(*rom_, selectedTrackIndex_, selectedMachine_, GameMode::practice,
+                                                                Difficulty::standard, tickRateHz_, false)));
+  }
   const double rawDt = lastTime_ < 0 ? 0 : std::max(0.0, std::min(0.05, (now - lastTime_) / 1000));
   lastTime_ = now;
 
@@ -474,13 +525,14 @@ void App::handleAction(const UiAction& a) {
   // menuOverlay capture listener: every <button> but START RACE and the mute chip plays the cursor sound.
   switch (a.kind) {
     case UiAction::toggleHz: case UiAction::tabGp: case UiAction::tabPractice: case UiAction::league:
-    case UiAction::track: case UiAction::difficulty: case UiAction::machine:
+    case UiAction::track: case UiAction::difficulty: case UiAction::machine: case UiAction::rival:
       audio_.menuSelect();
       break;
     default: break;
   }
   switch (a.kind) {
     case UiAction::browseRom: browseRom(); break;
+    case UiAction::switchRom: switchRom(); break;
     case UiAction::toggleHz:
       tickRateHz_ = tickRateHz_ == 60 ? 50 : 60;
       break;
@@ -496,11 +548,14 @@ void App::handleAction(const UiAction& a) {
       selectedMode_ = GameMode::practice;
       break;
     case UiAction::league:
-      selectedLeague_ = a.value;
+      selectedLeague_ = std::min(a.value, lastCourse() / 5);
       selectedTrackIndex_ = selectedLeague_ * 5;
       break;
     case UiAction::track:
-      selectedTrackIndex_ = a.value;
+      selectedTrackIndex_ = std::min(a.value, lastCourse());
+      break;
+    case UiAction::rival:
+      selectedRival_ = a.value;
       break;
     case UiAction::difficulty:
       selectedDifficulty_ = Difficulty(a.value);
@@ -539,7 +594,8 @@ void App::menuInput(const ui::SnesMenuInput& in) {
 
 ui::SnesMenuState App::snesMenuState() const {
   return {selectedMode_, selectedLeague_, selectedTrackIndex_, selectedMachine_, selectedDifficulty_, tickRateHz_,
-          audio_.muted};
+          audio_.muted, rom_->satellaview,
+          std::any_of(roms_.begin(), roms_.end(), [&](const std::string& r) { return r != romPath_; }), selectedRival_};
 }
 
 void App::handlePad(const SDL_GamepadButtonEvent& b) {
@@ -614,6 +670,7 @@ void App::handleKey(const SDL_KeyboardEvent& key) {
     in.hz = k == SDL_SCANCODE_H;
     in.mute = k == SDL_SCANCODE_M;
     in.loadRom = k == SDL_SCANCODE_L;
+    in.switchRom = k == SDL_SCANCODE_TAB && !key.repeat;
     menuInput(in);
     return;
   }
@@ -658,7 +715,7 @@ void App::boot() {
   if (const char* base = SDL_GetBasePath()) basePath = base;
   for (const RomCandidate& candidate : romCandidates(opt_.romPath, std::getenv("FNERO_ROM"), basePath, FNERO_DEFAULT_ROM)) {
     if (!candidate.explicitChoice && !std::ifstream(candidate.path, std::ios::binary)) continue;
-    loadRomFile(candidate.path, candidate.label);
+    loadRomFile(candidate.path);
     return;
   }
   romStatus_ = "Drop your F-Zero (Europe).sfc SNES ROM to launch!";
@@ -708,13 +765,14 @@ void App::drawUi(double nowSec) {
       v.spares = gp ? gp_.spareMachines : -1;
       v.machine = p.machineIndex;
       v.boostCharges = p.boostCharges;
+      v.recordSec = s.ghost ? s.ghost->timeSec : bestLaps_.load(bestRaceId(s.track->meta.index)).value_or(kUnsetBestSec);
       if (bannerVisible_ && !pauseVisible_) v.banner = bannerText_;
       ui::drawSnesHud(snesCanvas_, *rom_, v, s);
       if (pauseVisible_) ui::drawSnesPause(snesCanvas_, *rom_, pauseYes_, nowSec);
     }
     if (menu) {
       snesMenu_.draw(snesCanvas_, snesLayer_.originX(), snesLayer_.originY(), *rom_, snesMenuState(), nowSec);
-      scene_.hidePlayer = snesMenu_.screen() == ui::SnesMenu::Screen::title;
+      scene_.hidePlayer = snesMenu_.showsTrack();
     }
     snesLayer_.present(snesCanvas_, ImGui::GetBackgroundDrawList(), ImGui::GetIO().DisplayFramebufferScale.x);
     if (giveUpSince_ >= 0)  // black after 30 PAL frames
@@ -831,7 +889,7 @@ int App::run() {
     if (opt_.difficulty) selectedDifficulty_ = *opt_.difficulty;
     if (opt_.practiceTab) handleAction({UiAction::tabPractice});
     if (opt_.autoplay >= 0) {
-      const int32_t track = std::clamp(opt_.autoplay, 0, 14);
+      const int32_t track = std::clamp(opt_.autoplay, 0, lastCourse());
       selectedMode_ = opt_.practice ? GameMode::practice : GameMode::grand_prix;
       selectedLeague_ = track / 5;
       selectedTrackIndex_ = track;
@@ -854,12 +912,12 @@ int App::run() {
         case SDL_EVENT_KEY_DOWN: handleKey(e.key); break;
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN: handlePad(e.gbutton); break;
         case SDL_EVENT_DROP_FILE:
-          if (romOverlay_ || inMenu_) loadRomFile(e.drop.data, fileName(e.drop.data));
+          if (romOverlay_ || inMenu_) loadRomFile(e.drop.data);
           break;
         default: break;
       }
     }
-    if (const std::optional<std::string> path = romDialog_->take()) loadRomFile(*path, fileName(*path));
+    if (const std::optional<std::string> path = romDialog_->take()) loadRomFile(*path);
     audio_.pump();
     // UI clicks of the previous frame (applied once its GPU work was submitted).
     std::vector<UiAction> actions;
