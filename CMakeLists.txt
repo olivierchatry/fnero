@@ -217,13 +217,16 @@ target_include_directories(fnero_ui PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generate
 
 add_executable(fnero src/app/main.cpp)
 target_link_libraries(fnero PRIVATE fnero_ui)  # fnero_ui brings render, audio and sim
-target_compile_definitions(fnero PRIVATE "FNERO_DEFAULT_ROM=\"${FNERO_DEFAULT_ROM}\"")
 if(EMSCRIPTEN)
+  # Only the Node tests can read the build machine's ROM path. Keep it out of the published wasm.
+  target_compile_definitions(fnero PRIVATE "FNERO_DEFAULT_ROM=\"\"")
   # web/index.html is the page; fnero.js and fnero.wasm sit next to it. -sASYNCIFY: see -fexceptions above.
   set_target_properties(fnero PROPERTIES SUFFIX .js)
   target_link_options(fnero PRIVATE -sASYNCIFY -sASYNCIFY_STACK_SIZE=1048576 -sSTACK_SIZE=4MB
     -sALLOW_MEMORY_GROWTH -sINITIAL_MEMORY=256MB -sENVIRONMENT=web)
   configure_file(web/index.html ${CMAKE_CURRENT_BINARY_DIR}/index.html COPYONLY)
+else()
+  target_compile_definitions(fnero PRIVATE "FNERO_DEFAULT_ROM=\"${FNERO_DEFAULT_ROM}\"")
 endif()
 
 file(GLOB FNERO_TOOL_SRC CONFIGURE_DEPENDS src/tools/*.cpp)
