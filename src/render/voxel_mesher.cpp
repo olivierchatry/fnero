@@ -434,13 +434,45 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
     }
   };
 
-  // Rail lights: stepped domes, an outline ring and a crown, on the rail slab or the road, below the
-  // hover height like the slab itself. (Two steps: each step around a round light costs a ring of
-  // small faces; four doubled the deck's GPU time on Mute City.)
-  constexpr uint8_t DOME_STEPS = 2;
-  distance(dome, DOME_STEPS);
-  for (size_t i = 0; i < totalCells; i++)
-    if (dome[i]) topY[i] = std::max(topY[i], float(0.18 + 0.12 * dome[i]));
+  // Rail lights: the tile art draws each one as a disc of concentric colour rings, the discs often
+  // touching. Each becomes a smooth glossy dome (built in 3B). Its centre is where the ring colours
+  // read the same in all four directions; its bands are those rings, outward until a colour repeats
+  // (the next disc), down to the dark ring and the outline at its foot.
+  struct RailLight {
+    double x, z;                 // centre, in fine voxels from the bounds' corner
+    float foot;                  // deck height under the centre
+    bool even;                   // centred on a voxel corner (an even disc) or on a voxel
+    std::vector<int32_t> rings;  // palette index of each band, centre first
+  };
+  std::vector<RailLight> railLights;
+  {
+    const auto palAt = [&](double x, double z) -> int32_t {
+      const int64_t i = cellAt(int32_t(std::floor(x)), int32_t(std::floor(z)));
+      if (i < 0 || !dome[size_t(i)]) return -1;
+      return palIndex(track.tiles[size_t(slotTile[size_t(i / NN)])], int32_t(i % N) * 8 / N, int32_t(i % NN / N) * 8 / N);
+    };
+    for (size_t i = 0; i < totalCells; i++) {
+      if (!dome[i]) continue;
+      const int32_t fx = (slotTile[i / NN] & 1023) * N - minTx * N + int32_t(i % N);
+      const int32_t fz = (slotTile[i / NN] >> 10) * N - minTy * N + int32_t(i % NN / N);
+      for (const bool even : {true, false}) {
+        // Even: the corner at this voxel's top-left; odd: this voxel's centre.
+        RailLight light{fx + (even ? 0.0 : 0.5), fz + (even ? 0.0 : 0.5), 0, even, {}};
+        for (int32_t k = 0; k < 12; k++) {
+          const double o = k + (even ? 0.5 : 0);
+          const int32_t c = palAt(light.x + o, light.z);
+          if (c < 0 || palAt(light.x - o, light.z) != c || palAt(light.x, light.z + o) != c ||
+              palAt(light.x, light.z - o) != c || std::find(light.rings.begin(), light.rings.end(), c) != light.rings.end())
+            break;
+          light.rings.push_back(c);
+        }
+        // Round lights only: a few distinct rings, not a symmetric spot in a plain block or a stripe.
+        if (light.rings.size() < 5) continue;
+        light.foot = topY[i];
+        railLights.push_back(std::move(light));
+      }
+    }
+  }
 
   // Energy lip: the inner rail's voxels touching the driving surface (8-neighbourhood, so the line
   // stays unbroken round the tile staircase) rise into one continuous glowing strip, a clean neon
@@ -541,8 +573,6 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
         double r = col.r;
         double g = col.g;
         double b = col.b;
-        // Rail lights brighten toward their crowns.
-        const double lit = 1 + 0.1 * dome[idx];
 
         switch (surface) {
           case SurfaceType::road:
@@ -576,16 +606,16 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
               g = 255;
               b = track.meta.venueId == 7 ? 54 : 255;
             } else {
-              r = jsRound(28 * lit);
-              g = jsRound(43 * lit);
-              b = jsRound(72 * lit);
+              r = 28;
+              g = 43;
+              b = 72;
             }
             break;
           }
           case SurfaceType::rail_outer: {
-            r = jsRound(56 * lit);
-            g = jsRound(69 * lit);
-            b = jsRound(102 * lit);
+            r = 56;
+            g = 69;
+            b = 102;
             break;
           }
           case SurfaceType::rough: {
@@ -901,6 +931,62 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
     mesh.castShadow = key == 1;
     mesh.deckMap = true;
     built.meshes.push_back(std::move(mesh));
+  }
+
+  // 3B. The rail lights' domes: half-ellipsoids with smooth normals, squashed to stay low under the
+  // hulls, banded like the tile art (one band per ring, its colour from the track palette), glossy
+  // and glowing. One mesh per palette colour.
+  {
+    constexpr int SEG = 16;  // with the rings, ~270 triangles a dome (simulation_render_test budget)
+    constexpr double SQUASH = 0.4;  // height / radius
+    std::map<int32_t, MeshAccumulator> bands;
+    for (const RailLight& light : railLights) {
+      // Ring k spans radii [k, k + 1] round an even centre, [k - 0.5, k + 0.5] round an odd one.
+      const auto edge = [&](double k) { return light.even ? k : std::max(0.0, k - 0.5); };
+      const double radius = edge(double(light.rings.size())), a = radius * s, h = a * SQUASH;
+      const double cx = originX + light.x * s, cz = originZ + light.z * s;
+      const auto vertex = [&](MeshAccumulator& acc, double rho, double phi) {
+        const double c = std::cos(phi), sn = std::sin(phi), t = rho / radius;
+        const double y = h * std::sqrt(std::max(0.0, 1 - t * t));
+        // Ellipsoid normal: the gradient of (x^2 + z^2) / a^2 + y^2 / h^2.
+        const glm::dvec3 n = glm::normalize(glm::dvec3(c * t / a, y / (h * h), sn * t / a));
+        acc.positions.insert(acc.positions.end(), {float(cx + c * rho * s), float(light.foot + y), float(cz + sn * rho * s)});
+        acc.normals.insert(acc.normals.end(), {float(n.x), float(n.y), float(n.z)});
+        acc.colors.insert(acc.colors.end(), {1.0f, 1.0f, 1.0f});
+        acc.uvs.insert(acc.uvs.end(), {-1.0f, -1.0f});
+      };
+      for (size_t k = 0; k < light.rings.size(); k++) {
+        if (light.rings[k] < 0) continue;
+        MeshAccumulator& acc = bands[light.rings[k]];
+        // The steep outer band gets a finer ring for a round silhouette.
+        const int sub = k + 1 == light.rings.size() ? 2 : 1;
+        for (int j = 0; j < sub; j++) {
+          const double r0 = edge(k + double(j) / sub), r1 = edge(k + double(j + 1) / sub);
+          for (int i = 0; i < SEG; i++) {
+            const double p0 = 2 * PI * i / SEG, p1 = 2 * PI * (i + 1) / SEG;
+            const uint32_t base = uint32_t(acc.positions.size() / 3);
+            vertex(acc, r0, p0), vertex(acc, r1, p0), vertex(acc, r1, p1), vertex(acc, r0, p1);
+            // Counter-clockwise from outside (x right, z toward the viewer, seen from above).
+            acc.indices.insert(acc.indices.end(), {base, base + 2, base + 1});
+            if (r0 > 0) acc.indices.insert(acc.indices.end(), {base, base + 3, base + 2});
+          }
+        }
+      }
+    }
+    for (auto& [pal, acc] : bands) {
+      const RGB& c = track.palette[size_t(pal)];
+      auto mat = standard(0xffffff, 0.18f, 0.0f);
+      mat->color = glm::vec3(c.r, c.g, c.b) / 255.0f;  // linear like the deck's palette colours
+      mat->clearcoat = 1;
+      mat->clearcoatRoughness = 0.04f;
+      mat->emissive = mat->color;
+      mat->emissiveIntensity = 1.6f;
+      TrackMesh mesh;
+      mesh.geometry = buildBufferGeometry(acc);
+      mesh.material = mat;
+      mesh.receiveShadow = true;
+      built.meshes.push_back(std::move(mesh));
+    }
   }
 
   // 4. Add towering 3D Voxel Highway Support Pylons along the checkpoints
