@@ -38,6 +38,8 @@ python3 -m http.server -d build-web   # then open http://localhost:8000
 
 It uses SDL's 3.5 preview, the first with a WebGPU backend, and gives up threads, hardware shadow filtering and anisotropic filtering. Run `node build-web/fnero_tests.js` to check the simulation bit for bit with your ROM. The Node build omits the GPU test and the threaded part of the file dialog test.
 
+The browser build links the [SPC700/DSP emulator](third_party/spc/README.md) (© 2004–2007 Shay Green, [LGPL 2.1 or later](third_party/spc/COPYING.LESSER)). The [matching source archive](https://olivierchatry.github.io/fnero/fnero-source.zip) includes the build scripts. To relink, replace the emulator in `third_party/spc` and rebuild as above.
+
 The European ROM defaults to **50 Hz PAL**. The menu also offers 60 Hz, which runs the same simulation ticks 20% faster. Rendering interpolates between ticks at the display refresh rate. Rev shortly before the green signal for a quick start. Holding the throttle for the full countdown overheats the engine.
 
 ## Tests and tools

@@ -126,6 +126,15 @@ jobs:
           cp build-web/_deps/sdl3-src/LICENSE.txt site/SDL-zlib.txt
           cp build-web/_deps/imgui-src/LICENSE.txt site/ImGui-MIT.txt
           cp build-web/_deps/glm-src/copying.txt site/glm-MIT.txt
+          cp third_party/js_math-LICENSE.txt site/
+          emroot=$(em-config EMSCRIPTEN_ROOT)
+          cp "$emroot/LICENSE" site/Emscripten.txt
+          cp "$emroot/system/lib/libc/musl/COPYRIGHT" site/musl.txt
+          cp "$(em-config PORTS)/emdawnwebgpu/emdawnwebgpu_pkg/webgpu/src/LICENSE" site/Emdawnwebgpu.txt
+
+          # The SPC emulator is statically linked. Offer the matching sources and build scripts for relinking.
+          git archive --prefix=fnero/ -o site/fnero-source.zip HEAD -- \
+            CMakeLists.txt README.md .github/workflows/build.yml assets cmake shaders src tests third_party web
 
       - uses: actions/upload-pages-artifact@v5
         with:
