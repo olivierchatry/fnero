@@ -66,10 +66,6 @@ Wake fly(gfx::Device& dev, double fps, float load, glm::dvec2 wind = {0, 0}, boo
 }  // namespace
 
 TEST_CASE("the air rolls up behind the wings, and only there") {
-#ifdef __EMSCRIPTEN__
-  MESSAGE("skipped, no GPU in Node");
-  return;
-#endif
   SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
   struct Video {
     bool on = SDL_InitSubSystem(SDL_INIT_VIDEO);

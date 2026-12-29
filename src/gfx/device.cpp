@@ -24,18 +24,13 @@ bool Device::init(const char* title, int width, int height) {
 #ifdef __EMSCRIPTEN__
   flags |= SDL_WINDOW_FILL_DOCUMENT;  // the canvas follows the browser window
 #endif
-  window = SDL_CreateWindow(title, width, height, flags);
+  if (gpu) window = SDL_CreateWindow(title, width, height, flags);
   if (!gpu || !window || !SDL_ClaimWindowForGPUDevice(gpu, window)) {
-    const char* err = SDL_GetError();
-    SDL_Log("gfx: GPU init failed: %s", err);
+    SDL_Log("gfx: GPU init failed: %s", SDL_GetError());
     if (gpu) SDL_DestroyGPUDevice(gpu);
     if (window) SDL_DestroyWindow(window);
     gpu = nullptr;
     window = nullptr;
-#ifdef __EMSCRIPTEN__
-    // main() returning 1 after an Asyncify suspend does not trigger onAbort, leaving a blank page.
-    EM_ASM({ Module.onAbort?.(UTF8ToString($0) || 'WebGPU initialization failed'); }, err ? err : "");
-#endif
     return false;
   }
   msl = (SDL_GetGPUShaderFormats(gpu) & SDL_GPU_SHADERFORMAT_MSL) != 0;

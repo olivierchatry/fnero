@@ -20,6 +20,9 @@
 #include <SDL3/SDL_main.h>
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -897,6 +900,18 @@ int App::run() {
     }
   }
 
+  const auto receiveRom = [this](const std::string& path, bool load) {
+    if (load) loadRomFile(path);
+#ifdef __EMSCRIPTEN__
+    // SDL keeps a copy per drop or selection in MEMFS, even for rejected files. The parser owns its bytes now.
+    const auto dir = std::filesystem::path(path).parent_path();
+    if (dir.parent_path() == "/tmp/filedrop" || dir.parent_path() == "/tmp/filedialog") {
+      std::error_code ec;
+      std::filesystem::remove(path, ec);
+      std::filesystem::remove(dir, ec);
+    }
+#endif
+  };
   const uint64_t startNs = SDL_GetTicksNS();
   for (frameIndex_ = 0; running_ && frameIndex_ != opt_.frames; frameIndex_++) {
     const auto frameStart = std::chrono::steady_clock::now();
@@ -911,13 +926,11 @@ int App::run() {
           break;
         case SDL_EVENT_KEY_DOWN: handleKey(e.key); break;
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN: handlePad(e.gbutton); break;
-        case SDL_EVENT_DROP_FILE:
-          if (romOverlay_ || inMenu_) loadRomFile(e.drop.data);
-          break;
+        case SDL_EVENT_DROP_FILE: receiveRom(e.drop.data, romOverlay_ || inMenu_); break;
         default: break;
       }
     }
-    if (const std::optional<std::string> path = romDialog_->take()) loadRomFile(*path);
+    if (const std::optional<std::string> path = romDialog_->take()) receiveRom(*path, true);
     audio_.pump();
     // UI clicks of the previous frame (applied once its GPU work was submitted).
     std::vector<UiAction> actions;
@@ -1049,14 +1062,17 @@ int main(int argc, char** argv) {
 
   // Scripted capture runs stay silent (the audio engine still runs, on SDL's dummy driver).
   if (opt.frames > 0) SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
-  if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
-    SDL_Log("SDL_Init: %s", SDL_GetError());
-    return 1;
-  }
+  const bool initialized = SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
+  if (!initialized) SDL_Log("SDL_Init: %s", SDL_GetError());
   int rc = 1;
   {
     fnero::gfx::Device dev;
-    if (dev.init("F-NERO \u2014 F-Zero SNES 3D Voxel Edition", 1280, 720)) {
+    const bool ready = initialized && dev.init("F-NERO \u2014 F-Zero SNES 3D Voxel Edition", 1280, 720);
+#ifdef __EMSCRIPTEN__
+    // navigator.gpu can exist without a usable adapter. Asyncify may have yielded while SDL checked.
+    EM_ASM({ Module['onVideoInit']?.(!!$0); }, ready);
+#endif
+    if (ready) {
       dev.initImGui();
       {
         fnero::App app(dev, std::move(opt));

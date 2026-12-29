@@ -8,64 +8,55 @@
 <style>
   html, body { margin: 0; height: 100%; background: #000; color: #ccd; font: 16px/1.5 system-ui, sans-serif; overflow: hidden; }
   canvas { display: block; outline: none; }  /* SDL sizes it to the page */
-  #status { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 16px; }
+  #status { position: fixed; inset: 0; z-index: 1; background: #000; display: flex; overflow: auto; text-align: center; padding: 16px; }
   #status[hidden] { display: none; }
-  #status div { max-width: 36em; }
+  #status div { margin: auto; max-width: 36em; overflow-wrap: anywhere; }
   a { color: #8af; }
 </style>
 </head>
 <body>
-<canvas id="canvas" tabindex="0" aria-label="F-NERO" oncontextmenu="event.preventDefault()"></canvas>
-<div id="status" role="status" aria-live="polite"><div>Loading…</div></div>
-<noscript><div style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:16px;background:#000"><div>F-NERO needs JavaScript and WebGPU to run in the browser.</div></div></noscript>
+<canvas id="canvas" tabindex="0" aria-label="F-NERO. Drop your ROM or click the centre to browse." oncontextmenu="event.preventDefault()"></canvas>
+<div id="status"><div>
+  <span role="status" aria-live="polite">Loading…</span>
+  <p hidden>Try a browser with WebGPU and hardware acceleration enabled, or
+    <a href="https://github.com/olivierchatry/fnero/releases">download the game</a> for Windows, macOS or Linux.</p>
+  <br><small>Uses the <a href="https://github.com/olivierchatry/fnero/tree/main/third_party/spc">SPC700/DSP emulator</a>
+    © 2004–2007 Shay Green under the LGPL 2.1 or later.</small>
+</div></div>
+<noscript><p style="position:fixed;inset:0;z-index:2;margin:0;padding:16px;text-align:center;background:#000">F-NERO needs JavaScript and WebGPU.</p></noscript>
 <script>
   const status = document.getElementById('status');
-  const box = status.firstElementChild;
   let stopped = false;
-  const showError = (msg) => {
-    if (stopped) return;
+  function showError(message) {
+    if (stopped) return;  // keep the first error: Emscripten follows an abort with its own RuntimeError
     stopped = true;
-    status.setAttribute('role', 'alert');
+    // SDL_WINDOW_FILL_DOCUMENT moves everything except the canvas into a hidden container.
+    document.body.appendChild(status);
     status.hidden = false;
-    box.replaceChildren(
-      document.createTextNode('The game stopped: ' + msg),
-      document.createElement('br'),
-      document.createTextNode('Reload the page to try again.')
-    );
-  };
-  const showNoWebGpu = () => {
-    status.setAttribute('role', 'alert');
-    status.hidden = false;
-    box.innerHTML =
-      'F-NERO needs <b>WebGPU</b>: a recent Chrome or Edge, Safari 26, or Firefox 141 or later on Windows. ' +
-      'Or <a href="https://github.com/olivierchatry/fnero/releases">download the game</a> for Windows, macOS or Linux.';
-  };
-
-  window.addEventListener('error', (e) => {
-    if (e.message || e.error) showError(e.message || String(e.error));
-  });
-  window.addEventListener('unhandledrejection', (e) => {
-    const r = e.reason;
-    showError((r && r.message) || String(r || 'unexpected error'));
-  });
-
+    status.querySelector('span').setAttribute('role', 'alert');
+    status.querySelector('span').textContent = message;
+    status.querySelector('p').hidden = false;
+  }
+  // Asyncify rethrows errors after a rewind as unhandled rejections, past Module.onAbort.
+  addEventListener('error', (e) => showError('The game stopped: ' + (e.message || e.error) + '. Reload the page to try again.'));
+  addEventListener('unhandledrejection', (e) =>
+    showError('The game stopped: ' + ((e.reason && e.reason.message) || e.reason) + '. Reload the page to try again.'));
   (async () => {
-    // navigator.gpu can exist when no usable adapter is available (blocklisted GPU, disabled WebGPU).
+    // navigator.gpu can exist without a usable adapter (blocklisted GPU, WebGPU turned off).
     const adapter = navigator.gpu && await navigator.gpu.requestAdapter().catch(() => null);
-    if (!adapter) {
-      showNoWebGpu();
-      return;
-    }
+    if (!adapter) return showError('WebGPU is unavailable here.');
     window.Module = {
       canvas: document.getElementById('canvas'),
-      // The game asks for the cartridge file (ROM) itself: drop it onto the page or use Load ROM.
-      onRuntimeInitialized() { status.hidden = true; document.getElementById('canvas').focus(); },
-      onAbort(what) { showError(String(what || 'aborted')); },
-      printErr(text) { console.error(text); },
+      onVideoInit(ready) {
+        if (!ready) return showError('F-NERO could not start WebGPU on this device.');
+        status.hidden = true;
+        this.canvas.focus();
+      },
+      onAbort(what) { showError('The game stopped: ' + what + '. Reload the page to try again.'); },
     };
     const script = document.createElement('script');
     script.src = 'fnero.js';
-    script.onerror = () => showError('could not load fnero.js');
+    script.onerror = () => showError('Could not load the game. Reload the page to try again.');
     document.body.appendChild(script);
   })();
 </script>

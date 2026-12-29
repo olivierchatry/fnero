@@ -241,6 +241,9 @@ endif()
 # --- Tests ----------------------------------------------------------------------
 enable_testing()
 file(GLOB FNERO_TEST_SRC CONFIGURE_DEPENDS tests/*.cpp)
+if(EMSCRIPTEN)  # Node has no browser window for SDL's GPU test.
+  list(REMOVE_ITEM FNERO_TEST_SRC ${CMAKE_CURRENT_SOURCE_DIR}/tests/fog_fluid_test.cpp)
+endif()
 add_executable(fnero_tests ${FNERO_TEST_SRC})
 target_link_libraries(fnero_tests PRIVATE doctest::doctest fnero_ui)
 target_compile_definitions(fnero_tests PRIVATE "FNERO_DEFAULT_ROM=\"${FNERO_DEFAULT_ROM}\"")

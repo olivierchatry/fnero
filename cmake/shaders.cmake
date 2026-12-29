@@ -10,7 +10,7 @@ file(GLOB FNERO_SHADER_SRC CONFIGURE_DEPENDS
 file(GLOB FNERO_SHADER_INC CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.glsl)
 set(tools glslang-standalone spirv-cross)
 if(EMSCRIPTEN)
-  set(tools)
+  set(tools ${FNERO_GLSLANG} ${FNERO_SPIRV_CROSS} ${FNERO_NAGA})
   # WGSL has no combined image samplers: naga reads a copy of every source with them split
   # (cmake/wgsl_source.cmake), includes too.
   set(wgslsrc ${FNERO_SHADER_OUT}/wgsl_src)

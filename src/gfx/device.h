@@ -20,6 +20,10 @@
 #include <cstdint>
 #include <map>
 
+#ifndef SDL_GPU_SHADERFORMAT_WGSL  // SDL 3.4 on desktop: request only the native formats.
+#define SDL_GPU_SHADERFORMAT_WGSL SDL_GPU_SHADERFORMAT_INVALID
+#endif
+
 namespace fnero::gfx {
 
 enum class Filter { nearest, linear };

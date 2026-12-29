@@ -81,6 +81,8 @@ jobs:
   web:
     name: web
     runs-on: ubuntu-24.04
+    env:
+      NAGA_VERSION: 31.0.1
     steps:
       - uses: actions/checkout@v7
 
@@ -96,13 +98,13 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/naga
-          key: naga-31.0.1-ubuntu-24.04-${{ runner.arch }}
+          key: naga-${{ env.NAGA_VERSION }}-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install naga
         if: steps.naga.outputs.cache-hit != 'true'
-        run: cargo install naga-cli --version 31.0.1 --locked
+        run: cargo install naga-cli --version "$NAGA_VERSION" --locked
 
-      - uses: mymindstorm/setup-emsdk@v16
+      - uses: emscripten-core/setup-emsdk@v16
         with:
           version: 7.0.5
 
@@ -112,8 +114,8 @@ jobs:
       - name: Build
         run: cmake --build build-web --target fnero fnero_tests
 
-      # Same ROM-free tests, in Node: above all the bit-for-bit maths (cmake/wasm_fma.cmake). The
-      # threaded dialog check and GPU fog test skip themselves under Emscripten.
+      # Same ROM-free tests, in Node: above all the bit-for-bit maths (cmake/wasm_fma.cmake). The Node
+      # build leaves out the GPU fog test and the threaded part of the file dialog test.
       - name: Test
         run: node build-web/fnero_tests.js -tc="$FILTER"
 
@@ -125,9 +127,15 @@ jobs:
           cp build-web/_deps/sdl3-src/LICENSE.txt site/SDL-zlib.txt
           cp build-web/_deps/imgui-src/LICENSE.txt site/ImGui-MIT.txt
           cp build-web/_deps/glm-src/copying.txt site/glm-MIT.txt
-          cp "$(em-config EMSCRIPTEN_ROOT)/LICENSE" site/Emscripten-MIT.txt
-          cp "$(em-config EMSCRIPTEN_ROOT)/system/lib/libc/musl/COPYRIGHT" site/musl-MIT.txt
-          cp "$(em-config CACHE)/ports/emdawnwebgpu/emdawnwebgpu_pkg/webgpu_cpp/LICENSE" site/Dawn-BSD-3-Clause.txt
+          cp third_party/js_math-LICENSE.txt site/
+          emroot=$(em-config EMSCRIPTEN_ROOT)
+          cp "$emroot/LICENSE" site/Emscripten.txt
+          cp "$emroot/system/lib/libc/musl/COPYRIGHT" site/musl.txt
+          cp "$(em-config PORTS)/emdawnwebgpu/emdawnwebgpu_pkg/webgpu/src/LICENSE" site/Emdawnwebgpu.txt
+
+          # The SPC emulator is statically linked. Offer the matching sources and build scripts for relinking.
+          git archive --prefix=fnero/ -o site/fnero-source.zip HEAD -- \
+            CMakeLists.txt README.md .github/workflows/build.yml assets cmake shaders src tests third_party web
 
       - uses: actions/upload-pages-artifact@v5
         with:
