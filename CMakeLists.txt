@@ -162,10 +162,9 @@ if(NOT MSVC)
   target_compile_options(fnero_sim ${_vis} -ffp-contract=off)
 endif()
 # js_math.cpp has to fuse a*b+c, like the arm64 V8 behind the golden values (see its header). arm64 always
-# can; x86-64 needs FMA turned on (any CPU since 2013).
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
-  set_source_files_properties(src/rom/js_math.cpp PROPERTIES COMPILE_OPTIONS -mfma)
-elseif(EMSCRIPTEN)
+# can; x86-64 needs FMA turned on (any CPU since 2013). Check EMSCRIPTEN first in case a 64-bit toolchain
+# sets CMAKE_SYSTEM_PROCESSOR to x86_64.
+if(EMSCRIPTEN)
   # wasm has none: compile it to LLVM IR, turn its fused multiply-adds into exact fma calls
   # (cmake/wasm_fma.cmake), then to an object.
   set(_js ${CMAKE_CURRENT_SOURCE_DIR}/src/rom/js_math)
@@ -179,6 +178,8 @@ elseif(EMSCRIPTEN)
     COMMENT "js_math with fused multiply-adds" VERBATIM)
   set_source_files_properties(src/rom/js_math.cpp PROPERTIES HEADER_FILE_ONLY ON)
   target_sources(fnero_sim PRIVATE ${_ir}.o)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+  set_source_files_properties(src/rom/js_math.cpp PROPERTIES COMPILE_OPTIONS -mfma)
 endif()
 foreach(lib fnero_audio fnero_render fnero_ui)
   get_target_property(_t ${lib} TYPE)
@@ -217,13 +218,17 @@ target_include_directories(fnero_ui PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generate
 
 add_executable(fnero src/app/main.cpp)
 target_link_libraries(fnero PRIVATE fnero_ui)  # fnero_ui brings render, audio and sim
-target_compile_definitions(fnero PRIVATE "FNERO_DEFAULT_ROM=\"${FNERO_DEFAULT_ROM}\"")
 if(EMSCRIPTEN)
   # web/index.html is the page; fnero.js and fnero.wasm sit next to it. -sASYNCIFY: see -fexceptions above.
+  # No baked host ROM path in the published browser binary (the user drops or picks a ROM).
+  target_compile_definitions(fnero PRIVATE "FNERO_DEFAULT_ROM=\"\"")
   set_target_properties(fnero PROPERTIES SUFFIX .js)
   target_link_options(fnero PRIVATE -sASYNCIFY -sASYNCIFY_STACK_SIZE=1048576 -sSTACK_SIZE=4MB
     -sALLOW_MEMORY_GROWTH -sINITIAL_MEMORY=256MB -sENVIRONMENT=web)
   configure_file(web/index.html ${CMAKE_CURRENT_BINARY_DIR}/index.html COPYONLY)
+  configure_file(assets/icon.svg ${CMAKE_CURRENT_BINARY_DIR}/icon.svg COPYONLY)
+else()
+  target_compile_definitions(fnero PRIVATE "FNERO_DEFAULT_ROM=\"${FNERO_DEFAULT_ROM}\"")
 endif()
 
 file(GLOB FNERO_TOOL_SRC CONFIGURE_DEPENDS src/tools/*.cpp)

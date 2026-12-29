@@ -18,6 +18,7 @@ if(EMSCRIPTEN)
   foreach(inc ${FNERO_SHADER_INC})
     get_filename_component(incname ${inc} NAME)
     add_custom_command(OUTPUT ${wgslsrc}/${incname}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${wgslsrc}
       COMMAND ${CMAKE_COMMAND} -DIN=${inc} -DOUT=${wgslsrc}/${incname} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/wgsl_source.cmake
       DEPENDS ${inc} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/wgsl_source.cmake VERBATIM)
     list(APPEND wgslinc ${wgslsrc}/${incname})
