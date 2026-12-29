@@ -49,10 +49,9 @@
 #include "render/voxel_scene.h"
 #include "rom/fzero_rom_parser.h"
 #include "rom/js_math.h"
-#include "ui/hud.h"
-#include "ui/machine_preview.h"
 #include "ui/menu.h"
-#include "ui/minimap.h"
+#include "ui/snes_hud.h"
+#include "ui/snes_menu.h"
 #include "ui/theme.h"
 
 namespace fnero {
@@ -113,8 +112,6 @@ class App {
         romDialog_(std::make_shared<RomDialogInbox>()),
         opt_(std::move(opt)),
         scene_(dev, 1, 1),
-        minimap_(164, 110),
-        turntable_(dev),
         bestLaps_(opt_.frames > 0 ? std::string() : bestLapPath()),  // scripted runs: memory only
         frame_(dev, {1, 1, dev.swapchainFormat, false}) {}
   ~App() { romDialog_->close(); }
@@ -136,16 +133,20 @@ class App {
   void initializeRom(std::vector<uint8_t> bytes, const std::string& sourceLabel);
   void loadPreview();
   void showPreview(std::unique_ptr<RaceSession> preview);
-  void refreshMenuUI();
   void openMenu();
   void startRace(int32_t trackIdx, bool resetGp = false);
   void togglePause();
   void showRaceResult();
+  void pauseInput(const ui::SnesMenuInput& in);
+  void resultInput(const ui::SnesMenuInput& in);
   void updateHud(double dtSec);
   void showBanner(const std::string& text, double durationSec);
   void frameLoop(double nowMs);
   void handleAction(const UiAction& a);
   void handleKey(const SDL_KeyboardEvent& key);
+  void handlePad(const SDL_GamepadButtonEvent& button);
+  void menuInput(const ui::SnesMenuInput& in);
+  ui::SnesMenuState snesMenuState() const;
   void browseRom();
 
   void resize();
@@ -160,8 +161,9 @@ class App {
   FZeroVoxelScene scene_;
   FZeroAudioEngine audio_;
   InputManager input_;
-  ui::TrackMinimap minimap_;
-  ui::MachineTurntablePreview turntable_;
+  ui::SnesCanvas snesCanvas_;
+  ui::SnesLayer snesLayer_{dev_};
+  ui::SnesMenu snesMenu_;
   BestLapStore bestLaps_;
   gfx::RenderTarget frame_;  // window-sized: scene output + UI, blitted to the swapchain
 
@@ -187,13 +189,12 @@ class App {
   // DOM state
   bool romOverlay_ = false;
   std::string romStatus_ = "Loading F-Zero (Europe).sfc...";
-  ui::MenuView menu_;
-  std::vector<ui::MapRect> thumbnail_;
-  ui::HudView hud_;
+  bool bannerVisible_ = false;
   bool hudVisible_ = false;
-  bool pauseVisible_ = false;
-  std::string pauseSubtitle_;
-  RaceResultView result_;
+  bool pauseVisible_ = false, pauseYes_ = false, gaveUp_ = false;
+  RaceResultView result_;           // the championship bookkeeping of the finished race
+  ui::SnesResultView snesResult_;   // what the cartridge's result screens show
+  double resultSince_ = 0, uiNow_ = 0;  // when the current result screen began, the UI clock
   std::vector<UiAction> actions_;
 
   int frameIndex_ = 0;
@@ -208,8 +209,7 @@ class App {
 void App::showBanner(const std::string& text, double durationSec) {
   bannerText_ = text;
   bannerTimeout_ = durationSec;
-  hud_.banner = text;
-  hud_.bannerVisible = true;
+  bannerVisible_ = true;
 }
 
 void App::loadRomFile(const std::string& path, const std::string& label) {
@@ -240,14 +240,9 @@ void App::initializeRom(std::vector<uint8_t> bytes, const std::string& sourceLab
   std::unique_ptr<RaceSession> previousSession = std::move(activeSession_);
   rom_ = std::move(parsed);
   const FZeroRomData& rom = *rom_;
-  turntable_.forgetMachine();  // never compare a freed ROM's address with the new one
   tickRateHz_ = candidateHz;
   romOverlay_ = false;
-  char crc[8];
-  std::snprintf(crc, sizeof crc, "%04X", unsigned(rom.checksum) & 0xffffu);
-  menu_.romBadge = rom.title + " (" + sourceLabel + ") \u2022 CRC 0x" + crc + " \u2022 15 TRACKS EXTRACTED";
 
-  refreshMenuUI();
   openMenu();
 
   // Load Mute City I as a live 3D voxel background behind the setup menu!
@@ -269,66 +264,48 @@ void App::showPreview(std::unique_ptr<RaceSession> preview) {
   sceneRendered_ = true;
 }
 
-void App::refreshMenuUI() {
-  if (!rom_) return;
-  const FZeroRomData& rom = *rom_;
-  menu_.rom = rom_.get();
-  menu_.mode = selectedMode_;
-  menu_.league = selectedLeague_;
-  menu_.track = selectedTrackIndex_;
-  menu_.difficulty = selectedDifficulty_;
-  menu_.machine = selectedMachine_;
-
-  // Practice track grid & ROM thumbnail
-  const TrackMetadata& trMeta = rom.trackList[size_t(selectedTrackIndex_)];
-  thumbnail_ = ui::trackThumbnail(rom.decodeTrack(selectedTrackIndex_), 160, 92);
-  menu_.thumbnail = &thumbnail_;
-  menu_.thumbMeta = std::string(leagueName(trMeta.league)) + " LEAGUE \u2022 " + upper(trMeta.venueName) +
-                    (trMeta.hasWind ? " \u2022 GALE WIND" : "");
-  menu_.thumbBest = "BEST LAP: " + formatTime(bestLaps_.load(selectedTrackIndex_));
-
-  turntable_.setMachine(rom, selectedMachine_);
-  menu_.showroom = turntable_.texture();
-
-  menu_.hzLabel = tickRateHz_ == 60 ? "60Hz NTSC" : "50Hz PAL";
-  menu_.muteLabel = audio_.muted ? "AUDIO OFF" : "AUDIO ON";
-}
-
 void App::openMenu() {
   inMenu_ = true;
   resultShown_ = false;
-  if (rom_) audio_.load(rom_->rawRom);
+  if (rom_) {
+    audio_.unlock();  // no click needed first on the desktop: the title music starts with the menu
+    audio_.load(rom_->rawRom);
+  }
   hudVisible_ = false;
   pauseVisible_ = false;
-  turntable_.start();
-  refreshMenuUI();
+  snesMenu_.reset();
 }
+
+constexpr double kIntroSec = 3.2;
 
 void App::startRace(int32_t trackIdx, bool resetGp) {
   if (!rom_) return;
   audio_.unlock();
-  turntable_.stop();
   if (resetGp) gp_.reset();
 
   inMenu_ = false;
   resultShown_ = false;
   pauseVisible_ = false;
+  gaveUp_ = false;
   hudVisible_ = true;
+  scene_.hidePlayer = false;
 
   auto session = std::make_unique<RaceSession>(createRaceSession(*rom_, trackIdx, selectedMachine_, selectedMode_,
                                                                  selectedDifficulty_, tickRateHz_, true));
   scene_.loadRaceSession(*session);
   activeSession_ = std::move(session);
   sceneRendered_ = true;
-  minimap_.setTrack(*activeSession_->track);
-  hud_.trackLabel = activeSession_->track->meta.name;
-  hud_.hzPill = std::to_string(tickRateHz_) + "Hz";
-  hud_.livesVisible = selectedMode_ == GameMode::grand_prix;
-  hud_.lives = "SPARE \u00d7" + std::to_string(gp_.spareMachines);
 
   lastTime_ = -1;  // performance.now() at the next frame
   accumulator_ = 0;
-  showBanner("3", 1.1);
+  if (opt_.autoplay >= 0) {
+    showBanner("3", 1.1);
+  } else {  // the SNES intro: the camera circles down onto the grid, then the countdown starts
+    scene_.startIntro(kIntroSec);
+    showBanner((selectedMode_ == GameMode::grand_prix ? std::to_string(trackIdx % 5 + 1) + ". " : std::string()) +
+                   activeSession_->track->meta.name,
+               kIntroSec);
+  }
   audio_.load(rom_->rawRom, &activeSession_->track->meta);
 }
 
@@ -337,8 +314,8 @@ void App::togglePause() {
   RaceSession& s = *activeSession_;
   s.paused = !s.paused;
   audio_.pause(s.paused);
-  pauseSubtitle_ = s.track->meta.name + " \u2014 LAP " + std::to_string(std::min(5, s.player->lap)) + "/5";
   pauseVisible_ = s.paused;
+  pauseYes_ = false;
 }
 
 void App::showRaceResult() {
@@ -347,85 +324,40 @@ void App::showRaceResult() {
   const RaceSession& s = *activeSession_;
   const RacerState& p = *s.player;
   bestLaps_.saveIfFaster(s.track->meta.index, p.bestLapTime);
-  result_ = buildRaceResult(p, s.mode, s.track->meta, rom_->trackList, rom_->machines[size_t(p.machineIndex)].name,
+  RacerState counted = p;  // giving up costs a machine, as a rank-out does
+  if (gaveUp_) counted.rankedOut = true;
+  result_ = buildRaceResult(counted, s.mode, s.track->meta, rom_->trackList, rom_->machines[size_t(p.machineIndex)].name,
                             selectedLeague_, gp_);
+  using R = ui::SnesResultView;
+  const bool gp = s.mode == GameMode::grand_prix;
+  R& v = snesResult_;
+  v = {};
+  v.end = gaveUp_ ? R::End::gaveUp : p.exploded ? R::End::destroyed : p.rankedOut ? R::End::rankedOut : R::End::finished;
+  v.screen = v.end == R::End::rankedOut || v.end == R::End::destroyed ? R::Screen::lost : R::Screen::table;
+  v.lapTimes = p.lapTimes;
+  v.lapRanks = p.lapRanks;
+  if (v.end == R::End::rankedOut && !p.lapTimes.empty())
+    v.cutoff = LAP_RANK_CUTOFFS[size_t(std::min<size_t>(4, p.lapTimes.size() - 1))];
+  v.total = p.raceTime;
+  v.finalRank = p.rank;
+  v.rowsShown = 0;
+  v.gameOver = gp && v.end != R::End::finished && !result_.primaryVisible;
+  v.score = gp ? gp_.score : 0;
+  v.spares = gp ? gp_.spareMachines : -1;
+  v.machine = p.machineIndex;
+  resultSince_ = uiNow_;
 }
 
 void App::updateHud(double dtSec) {
-  const RaceSession& session = *activeSession_;
-  const RacerState& p = *session.player;
-  const bool gp = session.mode == GameMode::grand_prix;
-  const int32_t total = gp ? GRAND_PRIX_FIELD_SIZE : int32_t(session.racers.size());
-
-  hud_.rank = p.rank;
-  hud_.rankSuffix = ordinalSuffix(p.rank);
-  hud_.rankTotal = "/ " + std::to_string(total);
-
-  if (gp) {
-    const int32_t cutoff = LAP_RANK_CUTOFFS[size_t(std::min(4, std::max(0, p.lap - 1)))];
-    hud_.safeVisible = true;
-    hud_.safeText = "SAFE \u2264" + std::to_string(cutoff);
-    hud_.safeDanger = p.rank > cutoff;
-  } else {
-    hud_.safeVisible = false;
-  }
-
-  hud_.lap = std::to_string(std::min(5, p.lap)) + " / 5";
-
-  // S-Jet boost pips
-  for (int i = 0; i < 3; i++) {
-    hud_.pipActive[size_t(i)] = p.boostTimer > 0 && i == p.boostCharges;
-    hud_.pipCharged[size_t(i)] = i < p.boostCharges;
-  }
-
-  // Energy bar
-  hud_.energyPct = std::max(0.0, std::min(100.0, (double(p.energy) / MAX_ENERGY) * 100));
-  hud_.powerWarn = p.energy > 0 && p.energy < LOW_ENERGY_THRESHOLD;
-
-  // Surface indicator
-  const bool wind = session.track->meta.hasWind;
-  auto surfaceLabel = [&]() -> std::string {
-    switch (p.surface) {
-      case SurfaceType::road: return wind ? "GALE CROSSWIND" : "NORMAL TRACK";
-      case SurfaceType::pit: return "\u26a1 PIT ZONE \u2014 RECHARGING \u26a1";
-      case SurfaceType::dash: return "\U0001f525 DASH PLATE \u2014 HYPERSPEED \U0001f525";
-      case SurfaceType::jump: return "\u25b2 JUMP PLATE \u2014 HOLD \u2193 TO GLIDE \u25b2";
-      case SurfaceType::slip: return "\u2744 SLIP ZONE \u2014 LOW GRIP \u2744";
-      case SurfaceType::rough: return "\u26a0 ROUGH TERRAIN \u2014 SLOWDOWN \u26a0";
-      case SurfaceType::magnet_left:
-      case SurfaceType::magnet_right:
-        return wind ? "\U0001f4a8 DEATH WIND \u2014 CROSSWIND \U0001f4a8" : "\u26a1 MAGNET FIELD \u26a1";
-      case SurfaceType::rail_inner: return "\u26a0 ENERGY GUARDRAIL \u26a0";
-      default: return "TRACK";
-    }
-  };
-  hud_.surface = p.airborne ? (p.airPitchMode == 1    ? "\u25b2 AIRBORNE \u2014 GLIDING \u25b2"
-                               : p.airPitchMode == -1 ? "\u25bc AIRBORNE \u2014 DIVING \u25bc"
-                                                      : "\u25b2 AIRBORNE \u2014 HOLD \u2193 TO GLIDE \u25b2")
-                            : surfaceLabel();
-
-  // Speedometer & Timers
-  const int32_t kmh = speedToKmh(p.speed);
-  std::string speed = std::to_string(kmh);
-  if (speed.size() < 3) speed.insert(0, 3 - speed.size(), '0');
-  hud_.speed = speed;
-  hud_.speedBoosting = p.boostTimer > 0 || p.dashBoostActive || kmh >= 500;
-  hud_.time = formatTime(p.raceTime);
-  hud_.best = formatTime(p.bestLapTime ? p.bestLapTime : bestLaps_.load(session.track->meta.index));
-
-  hud_.reverse = p.reverseWarning && !p.exploded;
-  hud_.camPill = std::string("CAM: ") + cameraModeLabel(scene_.cameraMode) + " [C]";
-  hud_.mutePill = audio_.muted ? "MUTED [M]" : "AUDIO ON [M]";
-
   // Countdown & announcement banner decay
   if (bannerTimeout_ > 0) {
     bannerTimeout_ -= dtSec;
     if (bannerTimeout_ <= 0) {
-      hud_.bannerVisible = false;
+      bannerVisible_ = false;
       bannerText_.clear();
     }
   } else if (!bannerText_.empty()) {
-    hud_.bannerVisible = false;
+    bannerVisible_ = false;
   }
 }
 
@@ -466,6 +398,13 @@ void App::frameLoop(double now) {
       scene_.syncSession(session, {}, 0, accumulator_ / fixedStep);
       sceneRendered_ = true;
     }
+    return;
+  }
+  if (scene_.introActive()) {  // the simulation (and the countdown) waits for the intro camera
+    scene_.syncSession(session, {}, rawDt, 0);
+    sceneRendered_ = true;
+    updateHud(rawDt);
+    if (!scene_.introActive()) showBanner("3", 1.1);
     return;
   }
   accumulator_ += rawDt;
@@ -529,40 +468,32 @@ void App::handleAction(const UiAction& a) {
     case UiAction::browseRom: browseRom(); break;
     case UiAction::toggleHz:
       tickRateHz_ = tickRateHz_ == 60 ? 50 : 60;
-      refreshMenuUI();
       break;
     case UiAction::toggleMute:
       audio_.unlock();
       audio_.toggleMute();
-      refreshMenuUI();
       break;
     case UiAction::tabGp:
       selectedMode_ = GameMode::grand_prix;
       selectedTrackIndex_ = selectedLeague_ * 5;
-      refreshMenuUI();
       break;
     case UiAction::tabPractice:
       selectedMode_ = GameMode::practice;
-      refreshMenuUI();
       break;
     case UiAction::league:
       selectedLeague_ = a.value;
       selectedTrackIndex_ = selectedLeague_ * 5;
-      refreshMenuUI();
       if (rom_ && inMenu_) loadPreview();
       break;
     case UiAction::track:
       selectedTrackIndex_ = a.value;
-      refreshMenuUI();
       if (rom_ && inMenu_) loadPreview();
       break;
     case UiAction::difficulty:
       selectedDifficulty_ = Difficulty(a.value);
-      refreshMenuUI();
       break;
     case UiAction::machine:
       selectedMachine_ = a.value;
-      refreshMenuUI();
       break;
     case UiAction::startRace:
       startRace(selectedMode_ == GameMode::grand_prix ? selectedLeague_ * 5 : selectedTrackIndex_, true);
@@ -587,10 +518,102 @@ void App::handleAction(const UiAction& a) {
   }
 }
 
+void App::menuInput(const ui::SnesMenuInput& in) {
+  if (!rom_ || romOverlay_) return;
+  snesMenu_.update(in, snesMenuState(), actions_);
+  if (in.confirm || in.back) audio_.menuSelect();
+}
+
+ui::SnesMenuState App::snesMenuState() const {
+  return {selectedMode_, selectedLeague_, selectedTrackIndex_, selectedMachine_, selectedDifficulty_, tickRateHz_,
+          audio_.muted};
+}
+
+void App::handlePad(const SDL_GamepadButtonEvent& b) {
+  ui::SnesMenuInput in;
+  in.up = b.button == SDL_GAMEPAD_BUTTON_DPAD_UP;
+  in.down = b.button == SDL_GAMEPAD_BUTTON_DPAD_DOWN;
+  in.left = b.button == SDL_GAMEPAD_BUTTON_DPAD_LEFT;
+  in.right = b.button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT;
+  in.confirm = b.button == SDL_GAMEPAD_BUTTON_SOUTH || b.button == SDL_GAMEPAD_BUTTON_START;
+  in.back = b.button == SDL_GAMEPAD_BUTTON_EAST || b.button == SDL_GAMEPAD_BUTTON_BACK;
+  if (inMenu_) menuInput(in);
+  else if (pauseVisible_) pauseInput(in);
+  else if (resultShown_) resultInput(in);
+  else if (b.button == SDL_GAMEPAD_BUTTON_START) togglePause();
+}
+
+// GIVE UP ? YES / NO. Giving up ends the race on the result screens, at the price of a machine.
+void App::pauseInput(const ui::SnesMenuInput& in) {
+  if (in.left || in.right) {
+    pauseYes_ = in.left;
+    audio_.menuSelect();
+  } else if (in.back) {
+    togglePause();
+  } else if (in.confirm) {
+    const bool giveUp = pauseYes_;
+    togglePause();
+    if (giveUp) {
+      gaveUp_ = true;
+      showRaceResult();
+    }
+  }
+}
+
+// YOU LOST -> the lap table -> next race, or TRY AGAIN / END GAME.
+void App::resultInput(const ui::SnesMenuInput& in) {
+  using R = ui::SnesResultView;
+  R& r = snesResult_;
+  if (r.screen == R::Screen::choice && (in.up || in.down) && !r.gameOver) {
+    r.tryAgain = !r.tryAgain;
+    audio_.menuSelect();
+    return;
+  }
+  if (!in.confirm) return;
+  audio_.menuSelect();
+  const bool gp = activeSession_ && activeSession_->mode == GameMode::grand_prix;
+  if (r.screen == R::Screen::lost) {
+    r.screen = R::Screen::table, resultSince_ = uiNow_;
+  } else if (r.screen == R::Screen::table) {
+    if (r.rowsShown < int(r.lapTimes.size())) r.rowsShown = 5;  // first press shows the whole table
+    else if (gp && r.end == R::End::finished) handleAction({result_.primaryVisible ? UiAction::resultPrimary : UiAction::resultMenu});
+    else r.screen = R::Screen::choice;
+  } else if (r.gameOver || !r.tryAgain) {
+    handleAction({UiAction::resultMenu});
+  } else {  // a Grand Prix retry spends the spare machine buildRaceResult already took
+    handleAction({gp ? UiAction::resultPrimary : UiAction::resultRetry});
+  }
+}
+
 // Global hotkeys (Camera, Restart, Mute, Pause). KeyboardEvent repeats included, as in the browser.
 void App::handleKey(const SDL_KeyboardEvent& key) {
-  if (inMenu_) return;
+  if (inMenu_) {  // the cartridge menus: arrows / WASD, Enter / Space / Z, Esc / Backspace / X
+    const SDL_Scancode k = key.scancode;
+    ui::SnesMenuInput in;
+    in.up = k == SDL_SCANCODE_UP || k == SDL_SCANCODE_W;
+    in.down = k == SDL_SCANCODE_DOWN || k == SDL_SCANCODE_S;
+    in.left = k == SDL_SCANCODE_LEFT || k == SDL_SCANCODE_A;
+    in.right = k == SDL_SCANCODE_RIGHT || k == SDL_SCANCODE_D;
+    in.confirm = k == SDL_SCANCODE_RETURN || k == SDL_SCANCODE_KP_ENTER || k == SDL_SCANCODE_SPACE || k == SDL_SCANCODE_Z;
+    in.back = k == SDL_SCANCODE_ESCAPE || k == SDL_SCANCODE_BACKSPACE || k == SDL_SCANCODE_X;
+    in.hz = k == SDL_SCANCODE_H;
+    in.mute = k == SDL_SCANCODE_M;
+    in.loadRom = k == SDL_SCANCODE_L;
+    menuInput(in);
+    return;
+  }
   const SDL_Scancode code = key.scancode;
+  if (pauseVisible_ || resultShown_) {  // the cartridge's pause question and result screens
+    ui::SnesMenuInput in;
+    in.up = code == SDL_SCANCODE_UP || code == SDL_SCANCODE_W;
+    in.down = code == SDL_SCANCODE_DOWN || code == SDL_SCANCODE_S;
+    in.left = code == SDL_SCANCODE_LEFT || code == SDL_SCANCODE_A;
+    in.right = code == SDL_SCANCODE_RIGHT || code == SDL_SCANCODE_D;
+    in.confirm = code == SDL_SCANCODE_RETURN || code == SDL_SCANCODE_KP_ENTER || code == SDL_SCANCODE_SPACE || code == SDL_SCANCODE_Z;
+    in.back = code == SDL_SCANCODE_ESCAPE || code == SDL_SCANCODE_BACKSPACE || code == SDL_SCANCODE_X || code == SDL_SCANCODE_P;
+    if (pauseVisible_ && in != ui::SnesMenuInput{}) return pauseInput(in);
+    if (resultShown_ && in != ui::SnesMenuInput{}) return resultInput(in);
+  }
   if (code == SDL_SCANCODE_C) {
     scene_.cycleCameraMode();
     sceneRendered_ = false;  // redrawn by frameLoop, also while paused
@@ -639,12 +662,49 @@ void App::resize() {
 
 void App::drawUi(double nowSec) {
   dev_.imguiNewFrame();
+  uiNow_ = nowSec;
   const ImVec2 viewport = ImGui::GetIO().DisplaySize;
-  if (hudVisible_ && activeSession_) {
-    ui::drawHud(ImGui::GetBackgroundDrawList(), viewport, hud_, minimap_, *activeSession_, nowSec);
+  const bool menu = inMenu_ && rom_ && !romOverlay_, hud = hudVisible_ && activeSession_ && rom_;
+  if (menu || hud) {  // the cartridge menus and race HUD, pixel for pixel
+    int pw = 0, ph = 0;
+    SDL_GetWindowSizeInPixels(dev_.window, &pw, &ph);
+    snesLayer_.layout(snesCanvas_, pw, ph);
+    snesCanvas_.clear();
+    if (hud && resultShown_) {
+      using R = ui::SnesResultView;
+      R& r = snesResult_;
+      if (r.screen == R::Screen::lost && nowSec - resultSince_ > 3) r.screen = R::Screen::table, resultSince_ = nowSec;
+      if (r.screen == R::Screen::table) r.rowsShown = std::max(r.rowsShown, int((nowSec - resultSince_) / 0.4));
+      ui::drawSnesResult(snesCanvas_, *rom_, r, nowSec);
+    } else if (hud) {
+      const RaceSession& s = *activeSession_;
+      const RacerState& p = *s.player;
+      const bool gp = s.mode == GameMode::grand_prix;
+      ui::SnesHudView v;
+      v.score = gp ? gp_.score : 0;
+      v.rank = p.rank;
+      v.safeCutoff = gp ? LAP_RANK_CUTOFFS[size_t(std::clamp(p.lap - 1, 0, 4))] : 0;
+      v.energy = double(p.energy) / MAX_ENERGY;
+      v.speedKmh = speedToKmh(p.speed);
+      v.raceTimeSec = p.raceTime;
+      v.spares = gp ? gp_.spareMachines : -1;
+      v.machine = p.machineIndex;
+      v.boostCharges = p.boostCharges;
+      if (bannerVisible_) {
+        if (bannerText_ == "GO!!") v.sign = ui::SnesHudView::Sign::go;
+        else if (bannerText_ == "3" || bannerText_ == "2" || bannerText_ == "1") v.sign = ui::SnesHudView::Sign::ready;
+        else v.banner = bannerText_;
+      }
+      ui::drawSnesHud(snesCanvas_, *rom_, v, s);
+      if (pauseVisible_) ui::drawSnesPause(snesCanvas_, *rom_, pauseYes_, nowSec);
+    }
+    if (menu) {
+      snesMenu_.draw(snesCanvas_, snesLayer_.originX(), snesLayer_.originY(), *rom_, snesMenuState(), nowSec);
+      scene_.hidePlayer = snesMenu_.screen() == ui::SnesMenu::Screen::title;
+    }
+    snesLayer_.present(snesCanvas_, ImGui::GetBackgroundDrawList(), ImGui::GetIO().DisplayFramebufferScale.x);
   }
-  const bool overlay = romOverlay_ || inMenu_ || pauseVisible_ || resultShown_;
-  if (overlay) {
+  if (romOverlay_) {
     ImGui::SetNextWindowPos({0, 0});
     ImGui::SetNextWindowSize(viewport);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
@@ -652,10 +712,7 @@ void App::drawUi(double nowSec) {
     ImGui::Begin("##overlay", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNav);
-    if (romOverlay_) ui::drawRomOverlay(viewport, romStatus_, actions_);
-    else if (inMenu_) ui::drawMenuOverlay(viewport, menu_, actions_);
-    else if (resultShown_) ui::drawResultOverlay(viewport, result_, actions_);
-    else if (pauseVisible_) ui::drawPauseOverlay(viewport, pauseSubtitle_, actions_);
+    ui::drawRomOverlay(viewport, romStatus_, actions_);
     ImGui::End();
     ImGui::PopStyleVar(2);
   }
@@ -756,7 +813,6 @@ int App::run() {
     selectedMachine_ = std::clamp(opt_.machine, 0, 3);
     if (opt_.difficulty) selectedDifficulty_ = *opt_.difficulty;
     if (opt_.practiceTab) handleAction({UiAction::tabPractice});
-    refreshMenuUI();
     if (opt_.autoplay >= 0) {
       const int32_t track = std::clamp(opt_.autoplay, 0, 14);
       selectedMode_ = opt_.practice ? GameMode::practice : GameMode::grand_prix;
@@ -779,6 +835,7 @@ int App::run() {
           running_ = false;
           break;
         case SDL_EVENT_KEY_DOWN: handleKey(e.key); break;
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN: handlePad(e.gbutton); break;
         case SDL_EVENT_DROP_FILE:
           if (romOverlay_ || inMenu_) loadRomFile(e.drop.data, fileName(e.drop.data));
           break;
@@ -808,7 +865,6 @@ int App::run() {
     resize();
     const double nowMs = capture() ? frameIndex_ * 1000.0 / 60 : (SDL_GetTicksNS() - startNs) / 1e6;
     frameLoop(nowMs);
-    if (inMenu_ && rom_) turntable_.frame(nowMs / 1000);
     drawUi(nowMs / 1000);
     if (!present()) result_code_ = 1;
 
@@ -838,6 +894,7 @@ int App::run() {
     SDL_Log("fnero: %lld frames, avg frame %.3f ms; %lld sim ticks, avg tick %.4f ms", (long long)timedFrames_,
             frameMsSum_ / double(timedFrames_), (long long)ticks_, ticks_ ? tickMsSum_ / double(ticks_) : 0.0);
   }
+  SDL_Log("fnero: audio output RMS %.4f", audio_.outputRms());
   if (activeSession_ && !inMenu_) {
     const RacerState& p = *activeSession_->player;
     SDL_Log("fnero: race state lap %d rank %d time %.2f finished %d exploded %d rankedOut %d results %d", p.lap, p.rank,

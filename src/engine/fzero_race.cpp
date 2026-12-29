@@ -218,6 +218,7 @@ RaceSession createRaceSession(const FZeroRomData& rom, int32_t trackIndex, int32
     racer.raceTime = 0;
     racer.lapStartTime = 0;
     racer.lapTimes.clear();
+    racer.lapRanks.clear();
     racer.bestLapTime.reset();
     racer.aiIsExplosiveBumper = false;
     racer.aiLapped = false;
@@ -287,6 +288,7 @@ std::vector<RaceEvent> stepRaceSession(RaceSession& session, const PlayerInput& 
   stepPlayerPhysics(player, effectiveInput, *session.rom, *session.track, session.detonatedMines, events, dt, course);
 
   resolveCarCollisions(session, events);
+  if (player.lap > prevPlayerLap) player.lapRanks.push_back(player.rank);
 
   // Check Grand Prix Rank-Out on Lap Crossing ($00:9AA5)
   if (session.mode == GameMode::grand_prix &&

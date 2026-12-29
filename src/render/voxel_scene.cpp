@@ -277,7 +277,7 @@ void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEv
     if (r.exploded) {
       rig.root.visible = r.fellOut && r.explodeTimer < 40;
     } else {
-      rig.root.visible = !(r.isPlayer && cameraMode == CameraMode::cockpit);
+      rig.root.visible = !(r.isPlayer && (cameraMode == CameraMode::cockpit || hidePlayer));
     }
 
     const RacePose pose = poses[size_t(r.id)];
@@ -554,7 +554,22 @@ void FZeroVoxelScene::updateCamera(const RacePose& player, bool isSuperBoost, do
   }
 
   const double lenSq = glm::dot(camPos_, camPos_);
-  if (lenSq == 0 || (dtSec <= 0.02 && glm::distance(camPos_, desiredPos) > 120)) {
+  if (introLeft_ > 0) {
+    // Spiral around the machine: from nearly straight overhead, 1.5 turns down onto the chase pose,
+    // which it reaches exactly when the intro ends.
+    introLeft_ = std::max(0.0, introLeft_ - dtSec);
+    const double t = 1 - introLeft_ / introTotal_;
+    const double e = t * t * (3 - 2 * t);
+    const glm::dvec3 car{pwx, pwy, pwz}, off = desiredPos - car;
+    const double endR = std::hypot(off.x, off.z), endA = std::atan2(off.x, off.z);
+    // The turns end at 70 %: the last stretch drops straight in from behind, clear of the start gantry.
+    const double ta = std::min(1.0, t / 0.7), ea = ta * ta * (3 - 2 * ta);
+    const double angle = endA + (1 - ea) * 3 * PI;
+    const double radius = endR * e + 6 * (1 - e);
+    const double height = off.y + (1 - e) * (1 - e) * 150;
+    camPos_ = car + glm::dvec3(std::sin(angle) * radius, height, std::cos(angle) * radius);
+    camLookAt_ = car + (desiredLook - car) * e;
+  } else if (lenSq == 0 || (dtSec <= 0.02 && glm::distance(camPos_, desiredPos) > 120)) {
     camPos_ = desiredPos;
     camLookAt_ = desiredLook;
   } else {

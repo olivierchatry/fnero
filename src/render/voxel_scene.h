@@ -51,6 +51,7 @@ class FZeroVoxelScene {
 
   gfx::Camera camera;
   CameraMode cameraMode = CameraMode::chase;
+  bool hidePlayer = false;  // the title screen flies over an empty road
 
   void resize(uint32_t width, uint32_t height);
   CameraMode cycleCameraMode();
@@ -61,6 +62,9 @@ class FZeroVoxelScene {
   void beforeTick();
   /** Draw the whole scene at the same fractional simulation time. */
   void syncSession(RaceSession& session, const std::vector<RaceEvent>& events, double dtSec, double alpha = 1);
+  /** SNES race intro: the camera circles down from high above the grid onto the chase view. */
+  void startIntro(double seconds) { introTotal_ = introLeft_ = seconds; }
+  bool introActive() const { return introLeft_ > 0; }
 
   gfx::RenderTarget& output() { return output_; }
   // For checks: the HDR target after atmosphere + bloom, and the scene target (lens output).
@@ -105,6 +109,7 @@ class FZeroVoxelScene {
   double camYaw_ = 0;
   double camShake_ = 0;
   bool camInitialized_ = false;
+  double introTotal_ = 0, introLeft_ = 0;
 
   double elapsedSec_ = 0;
   glm::vec3 sunDir_{0, 1, 0};

@@ -147,6 +147,7 @@ struct RacerState {
   double raceTime = 0;
   double lapStartTime = 0;
   std::vector<double> lapTimes;
+  std::vector<int32_t> lapRanks;  // the player's rank at each line crossing (results screen)
   std::optional<double> bestLapTime;
 
   // AI parameters (unused for player)
