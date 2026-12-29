@@ -101,8 +101,7 @@ class MachineRenderer {
   // Thruster pipelines are built for the formats of `target` (the HDR scene target).
   MachineRenderer(gfx::Device& dev, const gfx::RenderTarget& target);
 
-  // Outside passes, after setThrust: creates the rig's meshes on first use, streams its trails and
-  // poses its nozzle petals.
+  // Outside passes, after setThrust: creates the rig's meshes on first use and poses its nozzle petals.
   void upload(VoxelHovercraftRig& rig);
   // Once per frame before the shadow pass, after rig.updateMatrixWorld(): keep the fine hull
   // while one of its voxels spans at least about a pixel of the `viewportHeight`-pixel view, else draw

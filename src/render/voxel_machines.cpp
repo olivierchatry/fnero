@@ -15,7 +15,7 @@
 namespace fnero {
 
 struct VoxelHovercraftGpu {
-  gfx::Mesh hull, shadow, trail;
+  gfx::Mesh hull, shadow;
   std::vector<gfx::Mesh> rudders;
   gfx::Mesh hullCoarse;  // Original-resolution hull for far machines
   std::vector<gfx::Mesh> ruddersCoarse;
@@ -379,12 +379,9 @@ void MachineRenderer::upload(VoxelHovercraftRig& rig) {
     for (const auto& rudder : rig.ruddersCoarse) rig.gpu->ruddersCoarse.emplace_back(*dev_, *rudder);
     rig.gpu->shadow = gfx::Mesh(*dev_, *rig.shadow.geometry);
     if (jets) {
-      rig.gpu->trail = gfx::Mesh(*dev_, rig.thrusters.trail);
       rig.gpu->petals = gfx::InstancedMesh(*dev_, petalGeometry(), jets * PETALS);
       for (uint32_t i = 0; i < jets * PETALS; i++) colors.push_back(gfx::hexColor(i % 2 ? 0x4c525c : 0x9aa1ab));
     }
-  } else if (jets) {
-    rig.gpu->trail.update(rig.thrusters.trail);
   }
   if (!jets) return;
   std::array<glm::mat4, size_t(MAX_JETS) * PETALS> petals;
@@ -458,18 +455,17 @@ void MachineRenderer::drawTransparent(gfx::Pass& pass, const gfx::RenderTarget& 
   if (sceneTransparent) items.push_back({kShadow, depth(glm::dvec3(0.0)), 0, nullptr, -1});
   for (const VoxelHovercraftRig* rig : rigs) {
     if (!rig->root.visible || !rig->gpu) continue;
-    // Creation order inside a rig: shadow, nozzle/plume/halo per jet, then the world meshes.
+    // Creation order inside a rig: shadow, nozzle/trail/plume/halo per jet, then the mirror.
     size_t id = items.size();
     if (rig->shadow.visible) items.push_back({kShadow, depth(rig->shadow.getWorldPosition()), id++, rig, -1});
     for (int j = 0; j < int(rig->thrusters.jets.size()); j++) {
       const ThrusterJet& jet = rig->thrusters.jets[j];
       items.push_back({ThrusterRenderer::nozzle, depth(jet.nozzle.getWorldPosition()), id++, rig, j});
+      items.push_back({ThrusterRenderer::trail, depth(jet.plume.getWorldPosition()), id++, rig, j});
       items.push_back({ThrusterRenderer::plume, depth(jet.plume.getWorldPosition()), id++, rig, j});
       items.push_back({ThrusterRenderer::halo, depth(jet.halo.getWorldPosition()), id++, rig, j});
     }
-    const float origin = depth(glm::dvec3(0.0));  // world meshes keep an identity matrixWorld
-    items.push_back({ThrusterRenderer::mirror, origin, id++, rig, -1});
-    items.push_back({ThrusterRenderer::trail, origin, id++, rig, -1});
+    items.push_back({ThrusterRenderer::mirror, depth(glm::dvec3(0.0)), id++, rig, -1});  // in world space
   }
   // three's reversePainterSortStable: renderOrder, then back to front, then id.
   std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
@@ -483,7 +479,7 @@ void MachineRenderer::drawTransparent(gfx::Pass& pass, const gfx::RenderTarget& 
     } else if (item.order == kShadow) {
       renderer.draw(pass, target, item.rig->gpu->shadow, glm::mat4(item.rig->shadow.matrixWorld), item.rig->shadowMat);
     } else {
-      thrusters_.draw(pass, ThrusterRenderer::Layer(item.order), item.rig->thrusters, item.jet, &item.rig->gpu->trail);
+      thrusters_.draw(pass, ThrusterRenderer::Layer(item.order), item.rig->thrusters, item.jet);
     }
   }
 }

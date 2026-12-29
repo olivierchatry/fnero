@@ -13,7 +13,7 @@ permissions:
 env:
   # The cartridge ROM is not in the repository. These are the tests that do without it; the full suite
   # (ctest --test-dir build) needs a local ROM.
-  FILTER: "*V8 bit for bit,*ECMAScript*,*speedometer*,*best lap*,*best-lap*,writePng*,*impact particles*,*jet trails*,looks for the ROM*,the file dialog*,*panorama seam*,*violet dithering*,*dust columns*,*rolls up behind the wings*,wreck:*,a saved ghost run*,*Grand Prix championship*,*sectors of a mesh*,*rectangle beside the canvas*,satellaview: the practice menu*"
+  FILTER: "*V8 bit for bit,*ECMAScript*,*speedometer*,*best lap*,*best-lap*,writePng*,*impact particles*,jets *,looks for the ROM*,the file dialog*,*panorama seam*,*violet dithering*,*dust columns*,*rolls up behind the wings*,wreck:*,a saved ghost run*,*Grand Prix championship*,*sectors of a mesh*,*rectangle beside the canvas*,satellaview: the practice menu*"
 
 jobs:
   build:

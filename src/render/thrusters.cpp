@@ -26,7 +26,6 @@ const glm::dvec3 PILOT_TINT(1, 0.72, 0.1);
 const double PILOT_REACH = 0.45;  // flame length on idle, world units
 const glm::dvec3 BACK(0, 0, 1);
 const double EXIT_OPEN = 1, EXIT_SHUT = 0.54;  // iris exit, in rim radii
-const double MAX_SWING = 0.36;                 // sine of the furthest the petals can lean (21 degrees)
 const double SEAL_INSET = 0.06;                // the seals slide under the flaps
 
 // three's Color.js hue2rgb (called as hue2rgb(q, p, t) by setHSL, kept verbatim).
@@ -103,17 +102,6 @@ Thrusters::Thrusters(Object3D& root, Object3D& body, std::span<const Jet> specs,
     jets.push_back(jet);
   }
   for (glm::dvec4& n : nozzles) n = {0, 0, 0, 1};  // new THREE.Vector4()
-
-  trail.positions.resize(count * TRAIL_POINTS * 2);
-  trail.normals.resize(trail.positions.size());
-  for (size_t j = 0; j < count; j++) {
-    for (uint32_t i = 0; i < uint32_t(TRAIL_POINTS); i++) {
-      const uint32_t v = uint32_t((j * TRAIL_POINTS + i) * 2);
-      const double w = radii[j] * 0.75, t = double(i) / (TRAIL_POINTS - 1);
-      trail.colors.insert(trail.colors.end(), {{-w, 0, t, 0}, {w, 0, t, 0}});
-      if (i < uint32_t(TRAIL_POINTS) - 1) trail.indices.insert(trail.indices.end(), {v, v + 1, v + 2, v + 1, v + 3, v + 2});
-    }
-  }
 }
 
 void Thrusters::update(double throttle, bool boost, double timeSec, double altitude, bool engaged) {
@@ -154,25 +142,12 @@ void Thrusters::update(double throttle, bool boost, double timeSec, double altit
   // Fresh world transforms: the caller has just moved the rig this frame.
   root.updateMatrixWorld();
   body.updateMatrixWorld(root.matrixWorld);
-  axis = transformDirection(BACK, body.matrixWorld);
-  // The slipstream sweeps the flames toward the path actually travelled, which is not where the nose
-  // points in a corner. Without it the flame and its trail meet at an angle.
-  at_ = body.getWorldPosition();
-  prev_ -= at_;
-  if (const double moved = glm::length(prev_); moved > 0.01 && moved < 20) {
-    wake_ += (prev_ / moved - wake_) * (1 - std::exp(-dt * 20));
-  }
-  prev_ = at_;
-  if (glm::dot(wake_, axis) > 0.5) axis = glm::normalize(axis + (wake_ - axis) * 0.5);
-  const glm::dvec3 local = transformDirection(axis, glm::inverse(body.matrixWorld));
   // Thrust vectoring: the nozzles swing with the rudders and take the flame, trail and mirror along.
-  const double c = std::cos(vectoring), s = std::sin(vectoring);
-  const glm::dvec3 aim(local.x * c + local.z * s, local.y, local.z * c - local.x * s);
+  // All of them stay on that one axis, whatever way the machine slides: the gas leaves with the speed
+  // of the hull, so only the nozzle decides where it goes, and a jet never bends in a corner.
+  const glm::dvec3 aim(std::sin(vectoring), 0, std::cos(vectoring));
   axis = transformDirection(aim, body.matrixWorld);
-  const double swing = std::min(1.0, MAX_SWING / std::max(1e-9, std::hypot(aim.x, aim.y)));
-  lean_ += (glm::dvec2(aim) * swing - lean_) * (1 - std::exp(-dt * 20));
-  exitCenter = glm::dvec3(lean_, std::sqrt(1 - glm::dot(lean_, lean_))) *
-               std::sqrt(PETAL_LENGTH * PETAL_LENGTH - (1 - exitRadius) * (1 - exitRadius));
+  exitCenter = aim * std::sqrt(PETAL_LENGTH * PETAL_LENGTH - (1 - exitRadius) * (1 - exitRadius));
   uDeck = root.position.y + 0.05;
   mirrorVisible = altitude >= -0.5;
 
@@ -181,31 +156,8 @@ void Thrusters::update(double throttle, bool boost, double timeSec, double altit
     jet.updateMatrixWorld(body.matrixWorld);
     jet.plume.position = jet.halo.position = exitCenter;  // the flame leaves from the iris
     jet.plume.quaternion = quaternionFromUnitVectors(BACK, aim);
-    at_ = glm::dvec3(jet.matrixWorld * glm::dvec4(exitCenter, 1));
-    nozzles[j] = {at_.x, at_.y, at_.z, radii[j]};
-    at_ += axis * (reach * 0.4);  // the flame dissolves into its trail
-    constexpr size_t size = TRAIL_POINTS * 2;
-    glm::vec3 *pos = &trail.positions[j * size], *dir = &trail.normals[j * size];
-    glm::vec4* st = &trail.colors[j * size];
-    // Point 0 rides on the flame, point 1 is the last one laid down. Laying points by distance keeps
-    // the ribbon intact when paused or on fast displays, where two frames can share a position.
-    const glm::dvec3 moved = at_ - glm::dvec3(pos[2]);
-    const double step = glm::dot(moved, moved);
-    if (!primed_ || step > 400) {
-      std::fill_n(pos, size, glm::vec3(at_));
-      std::fill_n(dir, size, glm::vec3(0.0f));
-    } else {
-      if (step > 0.36) {
-        std::copy_backward(pos, pos + size - 2, pos + size);
-        std::copy_backward(dir, dir + size - 2, dir + size);
-        for (size_t i = size - 1; i > 1; i--) st[i].y = st[i - 2].y;
-      }
-      pos[0] = pos[1] = glm::vec3(at_);
-      if (step > 1e-6) dir[0] = dir[1] = glm::vec3(moved);
-    }
-    st[0].y = st[1].y = float(timeSec);
+    nozzles[j] = glm::dvec4(glm::dvec3(jet.matrixWorld * glm::dvec4(exitCenter, 1)), radii[j]);
   }
-  primed_ = true;
 }
 
 void Thrusters::updateMatrixWorld() {
@@ -252,7 +204,7 @@ ThrusterRenderer::ThrusterRenderer(gfx::Device& dev, const gfx::RenderTarget& ta
   mirrorGeo_ = gfx::Mesh(dev, gfx::planeGeometry(1, 1).translate(0.5f, 0.5f, 0));
 }
 
-void ThrusterRenderer::draw(gfx::Pass& pass, Layer layer, const Thrusters& t, int jet, const gfx::Mesh* trailMesh) const {
+void ThrusterRenderer::draw(gfx::Pass& pass, Layer layer, const Thrusters& t, int jet) const {
   if (layer == mirror && !t.mirrorVisible) return;
   ThrusterUniforms u{};
   for (int i = 0; i < MAX_JETS; i++) u.uNozzle[i] = glm::vec4(t.nozzles[i]);
@@ -270,12 +222,11 @@ void ThrusterRenderer::draw(gfx::Pass& pass, Layer layer, const Thrusters& t, in
   glm::mat4 model(1.0f);
   switch (layer) {
     case mirror: pipeline = &mirror_, mesh = &mirrorGeo_; break;
-    case trail: pipeline = &trail_, mesh = trailMesh; break;
+    case trail: pipeline = &trail_, mesh = &mirrorGeo_, model = glm::mat4(t.jets[jet].plume.matrixWorld); break;
     case nozzle: pipeline = &nozzle_, mesh = &nozzleGeo_, model = glm::mat4(t.jets[jet].nozzle.matrixWorld); break;
     case plume: pipeline = &plume_, mesh = &plumeGeo_, model = glm::mat4(t.jets[jet].plume.matrixWorld); break;
     case halo: pipeline = &halo_, mesh = &haloGeo_, model = glm::mat4(t.jets[jet].halo.matrixWorld); break;
   }
-  if (!mesh) return;
   pass.bind(*pipeline);
   pass.vertexUniforms(2, u);
   pass.fragmentUniforms(1, u);

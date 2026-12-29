@@ -1,6 +1,6 @@
 #pragma once
 // - Thrusters (pure logic, no GPU): the jet groups parented to the hull, the live engine colour, the
-//   mirror's nozzle/axis/deck uniforms and the world-space trail ribbons (`trail`).
+//   mirror's nozzle/axis/deck uniforms.
 // - ThrusterRenderer (GPU): the pipelines of shaders/thruster_{mirror,nozzle,trail,plume,halo} and their
 //   shared geometries. It draws one renderOrder layer of a Thrusters at a time; MachineRenderer
 //   (voxel_machines.h) sorts the layers.
@@ -20,7 +20,6 @@
 namespace fnero {
 
 inline constexpr int MAX_JETS = 4;
-inline constexpr int TRAIL_POINTS = 32;
 inline constexpr double FLAME_RADIUS = 0.34;  // world units; bigger bells stay visible around their jet
 inline constexpr int PETALS = 16;             // per nozzle: 8 flaps over the 8 seals that fill their gaps
 inline constexpr double PETAL_LENGTH = 1.1;   // in rim radii, like every nozzle measure below
@@ -31,7 +30,7 @@ glm::dvec3 engineTint(uint32_t paint);
 // One per ROM jet, parented to the hull's body, with its three meshes.
 struct ThrusterJet : Object3D {
   Object3D nozzle;  // renderOrder 2, CircleGeometry(1, 32)
-  Object3D plume;   // renderOrder 4, BoxGeometry(2, 2, 1).translate(0, 0, 0.5); quaternion follows the wake
+  Object3D plume;   // renderOrder 4, BoxGeometry(2, 2, 1).translate(0, 0, 0.5), along the nozzle; also poses the trail
   Object3D halo;    // renderOrder 5, PlaneGeometry(8, 8)
 };
 
@@ -73,19 +72,13 @@ class Thrusters {
   double exitRadius = 1;           // of the iris, in rim radii
   glm::dvec3 exitCenter{0, 0, 1};  // in jet space, off the axis while vectoring
 
-  // World-space ribbons, 2 vertices per point and TRAIL_POINTS points per jet. normals: direction of
-  // travel, colors.xyz: aST of shaders/thruster_trail.vert.
-  gfx::Geometry trail;
-
  private:
   Object3D* root_ = nullptr;
   Object3D* body_ = nullptr;
   glm::dvec3 base_{1.0};
-  glm::dvec3 at_{0.0}, wake_{0.0}, prev_{0.0};
-  glm::dvec2 lean_{0.0};
   double boostMix_ = 0, kick_ = 0, last_ = 0, iris_ = 0;
   double spool_ = 1, ignite_ = 0;
-  bool wasBoost_ = false, primed_ = false, wasOn_ = true;
+  bool wasBoost_ = false, wasOn_ = true;
 };
 
 // std140 mirror of ThrusterBlock in shaders/thrusters.glsl.
@@ -109,9 +102,9 @@ class ThrusterRenderer {
   // Pipelines are built for the colour/depth formats of `target`.
   ThrusterRenderer(gfx::Device& dev, const gfx::RenderTarget& target);
 
-  // Draws one layer: mirror / trail are world-space meshes; nozzle, plume, halo draw jet `jet`.
+  // Draws one layer: the mirror draws every jet at once; the others draw jet `jet`.
   // The camera must already be set on the pass.
-  void draw(gfx::Pass& pass, Layer layer, const Thrusters& thrusters, int jet, const gfx::Mesh* trailMesh) const;
+  void draw(gfx::Pass& pass, Layer layer, const Thrusters& thrusters, int jet) const;
 
  private:
   gfx::Pipeline mirror_, nozzle_, trail_, plume_, halo_;

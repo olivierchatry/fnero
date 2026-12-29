@@ -1,15 +1,17 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// The ribbon behind a jet.
+// The faint end of a jet.
 #include "thrusters.glsl"
+CAMERA_BLOCK(FRAG_UBO);
 
-layout(location = 0) in vec3 vST;
-layout(location = 1) in float vNear;
+layout(location = 0) in vec2 vST;  // -1..1 across, flame lengths since the flame began to dissolve
+layout(location = 1) in vec3 vWorld;
 layout(location = 0) out vec4 outColor;
 
 void main() {
-  float age = uTime - vST.y;
-  float fade = smoothstep(0.0, 0.012, age) * exp(-age / mix(0.045, 0.08, uBoost)) * (1.0 - smoothstep(0.7, 1.0, vST.z));
+  float fade = smoothstep(0.0, 0.9, vST.y) * exp(-vST.y / 2.2) * (1.0 - smoothstep(5.0, 7.0, vST.y));
   float across = max(1.0 - abs(vST.x), 0.0);
-  outColor = glow(uTint * across * across * fade * vNear * uPower * 0.6, 0.4);
+  // The player's own jets run under the chase camera: dissolve them before they fill the view.
+  float near = smoothstep(6.0, 12.0, distance(cameraPosition, vWorld));
+  outColor = glow(uTint * across * across * fade * near * uPower * 0.6, 0.4);
 }

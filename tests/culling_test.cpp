@@ -1,4 +1,4 @@
-// Pass::drawVisible leaves out only what the camera cannot see.
+// Pass::drawVisible leaves out only what the camera cannot see, and the jets are not seen through solids.
 #include <doctest/doctest.h>
 
 #include <cstring>
@@ -10,6 +10,7 @@
 #include "gfx/mesh.h"
 #include "gfx/pass.h"
 #include "headless_gpu.h"
+#include "render/thrusters.h"
 
 using namespace fnero;
 
@@ -78,4 +79,50 @@ TEST_CASE("the sectors of a mesh out of view are skipped, and nothing else") {
           CHECK(different <= 5);  // a GPU may round an edge differently in another draw call
         }
       }
+}
+
+TEST_CASE("jets do not shine through what stands just in front of them") {
+  HeadlessGpu gpu;
+  gfx::Device& dev = gpu.dev;
+  if (!dev.gpu) {
+    MESSAGE("skipped, no GPU here: " << SDL_GetError());
+    return;
+  }
+  Object3D root, body;
+  const std::vector<Jet> jets{{0, 0, 0, 5}};
+  Thrusters thrusters(root, body, jets, 0.1, 1, 0x2040ff);
+  for (int i = 1; i <= 60; i++) thrusters.update(1, false, i / 60.0, 0);
+  thrusters.updateMatrixWorld();
+
+  gfx::MeshRenderer renderer(dev);
+  gfx::RenderTarget target(dev, {200, 120, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, true});
+  const ThrusterRenderer flames(dev, target);
+  const gfx::Mesh plate(dev, gfx::boxGeometry(0.02f, 20, 20));
+  const glm::vec3 exit(thrusters.nozzles[0]);
+  gfx::Camera camera(40, 200.0f / 120, 0.5f, 300);
+  camera.position = exit + glm::vec3(6, 0, 0);  // from the side
+  camera.lookAt(exit);
+  camera.updateMatrixWorld();
+  // How many pixels the jet changes with a plate at `x` from its axis, + toward the camera.
+  const auto lit = [&](float x) {
+    const auto picture = [&](bool burning) {
+      {
+        gfx::Pass pass(dev, target, SDL_GPU_LOADOP_CLEAR);
+        pass.setCamera(camera);
+        renderer.draw(pass, target, plate, glm::translate(glm::mat4(1.0f), {exit.x + x, 0, 0}), gfx::BasicMaterial());
+        if (burning)
+          for (const auto layer : {ThrusterRenderer::trail, ThrusterRenderer::plume, ThrusterRenderer::halo})
+            flames.draw(pass, layer, thrusters, 0);
+      }
+      return gfx::downloadTexture(dev, target.color);
+    };
+    const std::vector<uint8_t> off = picture(false), on = picture(true);
+    REQUIRE(off.size() == 200 * 120 * 4);
+    REQUIRE(on.size() == off.size());
+    size_t different = 0;
+    for (size_t i = 0; i < off.size(); i += 4) different += std::memcmp(&off[i], &on[i], 4) != 0;
+    return different;
+  };
+  CHECK(lit(-0.5f) > 200);  // behind the jet
+  CHECK(lit(0.4f) == 0);    // in front, inside the box the flame is marched in
 }

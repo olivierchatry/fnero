@@ -355,43 +355,23 @@ TEST_CASE("impact particles: grinding sparks trail behind the contact and thin o
   CHECK(particles.matrices.empty());  // all gone after 1.2 s
 }
 
-TEST_CASE("keeps jet trails unbroken when paused, on fast displays and after a respawn") {
+TEST_CASE("jets stay on the axis of their nozzles, whatever way the machine slides") {
   Object3D root, body;
   const std::vector<Jet> jets{{-4, 0, 0, 5}, {4, 0, 0, 9}};
   Thrusters thrusters(root, body, jets, 0.1, 1, 0x2040ff);
-  const gfx::Geometry& trail = thrusters.trail;
-  const size_t count = trail.positions.size();
-  const size_t points = count / 2 / jets.size();
   double time = 0;
-  auto run = [&](int frames, double fps, double speed) {
-    for (int i = 0; i < frames; i++) {
-      root.position.z -= speed / fps;
-      thrusters.update(1, false, time += 1 / fps, 0);
+  for (const double vectoring : {0.0, 0.25}) {
+    thrusters.vectoring = vectoring;
+    for (int i = 0; i < 60; i++) {
+      root.position += glm::dvec3(1.2, 0.1, -1.5);  // nose along -z, sliding right
+      root.rotation.y -= 0.02;
+      thrusters.update(1, false, time += 1 / 60.0, 0);
     }
-  };
-  auto expectSmooth = [&](const char* when) {
-    CAPTURE(when);
-    for (size_t i = 0; i < count; i += 2) {
-      CAPTURE(i / 2);
-      // A zero or reversed direction folds the ribbon.
-      CHECK(trail.normals[i].z < 0);
-      if (i / 2 % points) CHECK(trail.positions[i].z >= trail.positions[i - 2].z);
-    }
-  };
-  run(120, 60, 100);
-  expectSmooth("at race speed");
-  run(30, 60, 0);
-  expectSmooth("paused");
-  run(600, 240, 8);
-  expectSmooth("crawling at 240 Hz");
-  root.position.z -= 500;
-  run(1, 60, 0);
-  for (size_t j = 0; j < jets.size(); j++) {  // each trail starts at its own nozzle's exit
-    float lo = std::numeric_limits<float>::infinity(), hi = -lo;
-    for (size_t i = j * points * 2; i < (j + 1) * points * 2; i++) {
-      lo = std::min(lo, trail.positions[i].z);
-      hi = std::max(hi, trail.positions[i].z);
-    }
-    CHECK_MESSAGE(hi - lo < 0.001, "streak across the map");
+    thrusters.updateMatrixWorld();
+    const glm::dvec3 nozzle = transformDirection(glm::normalize(thrusters.exitCenter), body.matrixWorld);
+    CHECK(glm::distance(thrusters.axis, nozzle) < 1e-9);  // mirror and trail
+    for (const ThrusterJet& jet : thrusters.jets)
+      CHECK(glm::distance(transformDirection({0, 0, 1}, jet.plume.matrixWorld), nozzle) < 1e-9);
+    CHECK(closeTo(glm::dot(nozzle, transformDirection({0, 0, 1}, body.matrixWorld)), std::cos(vectoring)));
   }
 }
