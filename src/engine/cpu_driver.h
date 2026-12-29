@@ -20,8 +20,8 @@ struct Target {
   int32_t angle;
 };
 
-// $D55B expands the three ROM classes into speed and turn tables. The
-// extra Master option in the voxel game uses the fastest cartridge class.
+// $D55B expands the three ROM classes into speed and turn tables. Master
+// uses the Expert class too ($03:8845) and sets $0F3D, see selectSettings.
 // TS Record<Difficulty, number>; index with classOf(difficulty).
 inline constexpr std::array<int32_t, 4> classes{0, 1, 2, 2};  // beginner, standard, expert, master
 int32_t classOf(Difficulty difficulty);
@@ -68,6 +68,7 @@ class CpuDriver {
   void progress(RacerState& r, std::vector<RaceEvent>& events);
 
   int32_t carClass;
+  bool master;  // $0F3D: Master reuses the Expert tables, flat out ($03:8845)
   bool traffic;
   double gridY;
   bool followLane;

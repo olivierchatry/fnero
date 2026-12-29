@@ -207,3 +207,21 @@ TEST_CASE("CPU drivers report their throttle while racing") {
   CHECK(racing > 0);
   CHECK(accelerating > 0);
 }
+
+// $03:8845 runs Master on the Expert tables but sets $0F3D, which lifts the
+// top CPU setting to $0900 ($00:E4A6, $E504). Expert traffic tops out at $0820.
+TEST_CASE("Master CPU machines outrun Expert ones") {
+  const auto fastest = [](Difficulty difficulty) {
+    RaceSession s = createRaceSession(rom(), 0, 0, GameMode::grand_prix, difficulty);
+    int32_t top = 0;
+    for (int tick = 0; tick < 3000; tick++) {
+      stepRaceSession(s, idle);
+      for (const RacerState& r : s.racers)
+        if (!r.isPlayer && !r.aiPending && !r.isHeroRival && r.surface != SurfaceType::dash) top = std::max(top, r.speed);
+    }
+    return top;
+  };
+  const int32_t expert = fastest(Difficulty::expert), master = fastest(Difficulty::master);
+  MESSAGE("top traffic speed expert ", expert, " master ", master);
+  CHECK(master > expert);
+}

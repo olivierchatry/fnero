@@ -121,7 +121,7 @@ Mode7View mode7View(const RacerState& r, const RaceSession& session) {
 
 CpuDriver::CpuDriver(const FZeroRomData& rom, const DecodedTrack& track, const RacerState& racer,
                      Difficulty difficulty, bool practice)
-    : carClass(classOf(difficulty)), traffic(!racer.isHeroRival), gridY(racer.y), followLane(practice) {
+    : carClass(classOf(difficulty)), master(difficulty == Difficulty::master), traffic(!racer.isHeroRival), gridY(racer.y), followLane(practice) {
   const int32_t line = traffic ? 1 + racer.machineIndex : 0;
   // $E410 applies the extra offset to physical slots 2 and 3 regardless
   // of which rival or bumper currently occupies them.
@@ -187,11 +187,19 @@ void CpuDriver::selectSettings(const RacerState& r, const RaceSession& session, 
   const int32_t steering = (instruction >> 4) & 3;
   const int32_t group = !traffic ? 0 : r.aiLapped ? 2 : 1;
   turnRate = data[0x17b71 + group * 12 + level * 4 + steering] << 4;
-  if (traffic) {
+  if (traffic && master && !r.aiLapped) {
+    // $E504: Master traffic drives on the rival table, and its top setting
+    // is flat out unless the player is down the order ($E515).
+    speedLimit = speed != 3                   ? data[0x17b38 + level * 3 + speed] << 4
+                 : session.player->rank < 8 ? 0x900
+                                            : data[0x17b20 + level * 8 + 7] << 4;
+  } else if (traffic) {
     const int32_t row = r.aiLapped ? 2 + r.machineIndex : int32_t(session.player->rank >= 7);
     speedLimit = data[0x17b41 + level * 16 + row * 4 + speed] << 4;
   } else if (speed != 3) {
     speedLimit = data[0x17b38 + level * 3 + speed] << 4;
+  } else if (master) {
+    speedLimit = 0x900;  // $E4A6
   } else {
     // $E2C4 ranks the three rivals separately. $D430 selects the laps
     // with a two-tier bonus, and $E4B2 accounts for the gap to the player.
@@ -208,9 +216,14 @@ void CpuDriver::selectSettings(const RacerState& r, const RaceSession& session, 
     const int32_t base = heroes == 1 && session.player->rank >= 3                  ? 0
                          : heroes == 2 && session.opponents.localPlace() >= 3 ? 2
                                                                                 : 4;
-    const int32_t adjustment = mode7View(r, session).visible ? 0 : r.rank < session.player->rank ? -2 : 1;
+    const Mode7View view = mode7View(r, session);
+    const bool behind = !(r.rank < session.player->rank);
+    const int32_t adjustment = view.visible ? 0 : behind ? 1 : -2;
     const int32_t tier = base - 2 * ahead + bonus + adjustment;
-    speedLimit = data[0x17b20 + level * 8 + std::max(0, std::min(7, tier))] << 4;
+    // $E4CE: a rival far behind, off screen ($11A1 = $FF), goes flat out.
+    speedLimit = !view.visible && behind && view.distance >= 0xff00
+                     ? 0x900
+                     : data[0x17b20 + level * 8 + std::max(0, std::min(7, tier))] << 4;
   }
 }
 
