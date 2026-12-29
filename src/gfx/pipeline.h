@@ -28,8 +28,9 @@ struct ShaderSource {
   const unsigned char* spv = nullptr;
   size_t spvSize = 0;
   const char* msl = nullptr;
+  const char* wgsl = nullptr;  // empty outside the browser build
 };
-#define FNERO_SHADER(id) (::fnero::gfx::ShaderSource{id##_spv, sizeof(id##_spv), id##_msl})
+#define FNERO_SHADER(id) (::fnero::gfx::ShaderSource{id##_spv, sizeof(id##_spv), id##_msl, id##_wgsl})
 
 enum class Blending { none, normal, additive };     // THREE.NoBlending / NormalBlending / AdditiveBlending
 enum class Side { front, back, double_side };       // THREE.FrontSide / BackSide / DoubleSide

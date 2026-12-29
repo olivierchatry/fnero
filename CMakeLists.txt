@@ -18,11 +18,18 @@ set(FNERO_PIN_spirv_cross vulkan-sdk-1.4.370.0)
 set(FNERO_PIN_imgui v1.93.1)
 set(FNERO_PIN_glm 1.0.3)
 set(FNERO_PIN_doctest v2.5.3)
+# The browser build (emcmake cmake): only SDL's 3.5 preview has the WebGPU backend of SDL_GPU.
+if(EMSCRIPTEN)
+  set(FNERO_PIN_SDL3 preview-3.5.2)
+endif()
 # Reuse sources already fetched into .deps so extra build trees configure offline. A checkout
 # that is not at its pin stops the configure instead of building against an old API (codex final
 # review, finding 16).
 find_package(Git QUIET)
 foreach(dep SDL3 glslang spirv_cross imgui glm doctest)
+  if(EMSCRIPTEN AND dep STREQUAL "SDL3")  # its own pin, fetched into the build tree
+    continue()
+  endif()
   string(TOLOWER ${dep} lower)
   string(TOUPPER ${dep} upper)
   set(cached ${CMAKE_CURRENT_SOURCE_DIR}/.deps/${lower}-src)
@@ -76,14 +83,34 @@ set(DOCTEST_WITH_TESTS OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(doctest GIT_REPOSITORY https://github.com/doctest/doctest.git
   GIT_TAG ${FNERO_PIN_doctest} GIT_SHALLOW TRUE)
 
-FetchContent_MakeAvailable(SDL3 glslang spirv_cross imgui glm doctest)
+if(EMSCRIPTEN)
+  # The shader compilers run on the build machine: point CMAKE_PROGRAM_PATH at a native build's
+  # glslang and spirv-cross (e.g. build/_deps/glslang-build/StandAlone and build/_deps/spirv_cross-build),
+  # and have naga (cargo install naga-cli) on the PATH. See the README.
+  find_program(FNERO_GLSLANG glslang REQUIRED)
+  find_program(FNERO_SPIRV_CROSS spirv-cross REQUIRED)
+  find_program(FNERO_NAGA naga HINTS $ENV{HOME}/.cargo/bin REQUIRED)
+  FetchContent_MakeAvailable(SDL3 imgui glm doctest)
+  # Exceptions carry ROM errors (the parser, the hull split); Asyncify is what the WebGPU backend
+  # needs to wait on the browser, and lets the game keep its own frame loop (gfx/device.cpp yields).
+  add_compile_options(-fexceptions)
+  add_link_options(-fexceptions)
+else()
+  FetchContent_MakeAvailable(SDL3 glslang spirv_cross imgui glm doctest)
+  set(FNERO_GLSLANG $<TARGET_FILE:glslang-standalone>)
+  set(FNERO_SPIRV_CROSS $<TARGET_FILE:spirv-cross>)
+endif()
 
+set(FNERO_IMGUI_SDLGPU3 ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlgpu3.cpp)
+if(EMSCRIPTEN)
+  include(cmake/imgui_webgpu.cmake)
+endif()
 add_library(imgui STATIC
   ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
   ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp
   ${imgui_SOURCE_DIR}/imgui_demo.cpp
   ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
-  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlgpu3.cpp)
+  ${FNERO_IMGUI_SDLGPU3})
 target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_link_libraries(imgui PUBLIC SDL3::SDL3)
 
@@ -138,6 +165,20 @@ endif()
 # can; x86-64 needs FMA turned on (any CPU since 2013).
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
   set_source_files_properties(src/rom/js_math.cpp PROPERTIES COMPILE_OPTIONS -mfma)
+elseif(EMSCRIPTEN)
+  # wasm has none: compile it to LLVM IR, turn its fused multiply-adds into exact fma calls
+  # (cmake/wasm_fma.cmake), then to an object.
+  set(_js ${CMAKE_CURRENT_SOURCE_DIR}/src/rom/js_math)
+  set(_ir ${CMAKE_CURRENT_BINARY_DIR}/js_math)
+  add_custom_command(OUTPUT ${_ir}.o
+    COMMAND ${CMAKE_CXX_COMPILER} -std=c++20 -O2 -fexceptions -ffp-contract=off -I${CMAKE_CURRENT_SOURCE_DIR}/src
+            -S -emit-llvm ${_js}.cpp -o ${_ir}.ll
+    COMMAND ${CMAKE_COMMAND} -DIN=${_ir}.ll -DOUT=${_ir}.fma.ll -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/wasm_fma.cmake
+    COMMAND ${CMAKE_CXX_COMPILER} -O2 -c ${_ir}.fma.ll -o ${_ir}.o
+    DEPENDS ${_js}.cpp ${_js}.h ${CMAKE_CURRENT_SOURCE_DIR}/cmake/wasm_fma.cmake
+    COMMENT "js_math with fused multiply-adds" VERBATIM)
+  set_source_files_properties(src/rom/js_math.cpp PROPERTIES HEADER_FILE_ONLY ON)
+  target_sources(fnero_sim PRIVATE ${_ir}.o)
 endif()
 foreach(lib fnero_audio fnero_render fnero_ui)
   get_target_property(_t ${lib} TYPE)
@@ -177,9 +218,16 @@ target_include_directories(fnero_ui PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generate
 add_executable(fnero src/app/main.cpp)
 target_link_libraries(fnero PRIVATE fnero_ui)  # fnero_ui brings render, audio and sim
 target_compile_definitions(fnero PRIVATE "FNERO_DEFAULT_ROM=\"${FNERO_DEFAULT_ROM}\"")
+if(EMSCRIPTEN)
+  # web/index.html is the page; fnero.js and fnero.wasm sit next to it. -sASYNCIFY: see -fexceptions above.
+  set_target_properties(fnero PROPERTIES SUFFIX .js)
+  target_link_options(fnero PRIVATE -sASYNCIFY -sASYNCIFY_STACK_SIZE=1048576 -sSTACK_SIZE=4MB
+    -sALLOW_MEMORY_GROWTH -sINITIAL_MEMORY=256MB -sENVIRONMENT=web)
+  configure_file(web/index.html ${CMAKE_CURRENT_BINARY_DIR}/index.html COPYONLY)
+endif()
 
 file(GLOB FNERO_TOOL_SRC CONFIGURE_DEPENDS src/tools/*.cpp)
-if(FNERO_TOOL_SRC)
+if(FNERO_TOOL_SRC AND NOT EMSCRIPTEN)
   add_executable(fnero_export_vox ${FNERO_TOOL_SRC})
   target_link_libraries(fnero_export_vox PRIVATE fnero_render)
   target_compile_definitions(fnero_export_vox PRIVATE "FNERO_DEFAULT_ROM=\"${FNERO_DEFAULT_ROM}\"")
@@ -192,3 +240,7 @@ add_executable(fnero_tests ${FNERO_TEST_SRC})
 target_link_libraries(fnero_tests PRIVATE doctest::doctest fnero_ui)
 target_compile_definitions(fnero_tests PRIVATE "FNERO_DEFAULT_ROM=\"${FNERO_DEFAULT_ROM}\"")
 add_test(NAME fnero_tests COMMAND fnero_tests)
+if(EMSCRIPTEN)  # runs under Node (node build/fnero_tests.js -tc=...), reading files straight from disk
+  target_link_options(fnero_tests PRIVATE -sASYNCIFY -sSTACK_SIZE=4MB -sALLOW_MEMORY_GROWTH -sENVIRONMENT=node
+    -sNODERAWFS -sEXIT_RUNTIME)
+endif()

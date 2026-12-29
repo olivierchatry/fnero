@@ -4,17 +4,29 @@
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_sdlgpu3.h>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+// The browser only shows a frame, and only delivers input, once the page's code returns to it: the
+// game keeps its own loop, and Asyncify suspends it here until the next animation frame (vsync).
+EM_ASYNC_JS(void, fneroWaitForAnimationFrame, (), { await new Promise(requestAnimationFrame); });
+#endif
+
 namespace fnero::gfx {
 
 bool Device::init(const char* title, int width, int height) {
   const bool debug = SDL_getenv("FNERO_GPU_DEBUG") != nullptr;  // SDL_GPU validation
-  gpu = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL, debug, nullptr);
-  window = SDL_CreateWindow(title, width, height, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+  gpu = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_WGSL, debug, nullptr);
+  SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#ifdef __EMSCRIPTEN__
+  flags |= SDL_WINDOW_FILL_DOCUMENT;  // the canvas follows the browser window
+#endif
+  window = SDL_CreateWindow(title, width, height, flags);
   if (!gpu || !window || !SDL_ClaimWindowForGPUDevice(gpu, window)) {
     SDL_Log("gfx: GPU init failed: %s", SDL_GetError());
     return false;
   }
   msl = (SDL_GetGPUShaderFormats(gpu) & SDL_GPU_SHADERFORMAT_MSL) != 0;
+  wgsl = (SDL_GetGPUShaderFormats(gpu) & SDL_GPU_SHADERFORMAT_WGSL) != 0;
   swapchainFormat = SDL_GetGPUSwapchainTextureFormat(gpu, window);
   SDL_Log("gfx: GPU driver %s, swapchain format %d", SDL_GetGPUDeviceDriver(gpu), int(swapchainFormat));
   return true;
@@ -58,6 +70,9 @@ void Device::endFrame() {
   if (cmd_) SDL_SubmitGPUCommandBuffer(cmd_);
   cmd_ = nullptr;
   swapchain = nullptr;
+#ifdef __EMSCRIPTEN__
+  fneroWaitForAnimationFrame();
+#endif
 }
 
 bool Device::submitAndWait() {
@@ -99,6 +114,12 @@ SDL_GPUSampler* Device::shadowSampler() {
   info.address_mode_u = info.address_mode_v = info.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
   info.enable_compare = true;
   info.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
+  if (wgsl) {
+    // SDL's WebGPU backend binds depth textures as unfilterable, without comparison: the WGSL build of
+    // the shaders compares by hand (cmake/wgsl_source.cmake), one nearest texel per tap.
+    info.min_filter = info.mag_filter = SDL_GPU_FILTER_NEAREST;
+    info.enable_compare = false;
+  }
   return samplers_[key] = SDL_CreateGPUSampler(gpu, &info);
 }
 

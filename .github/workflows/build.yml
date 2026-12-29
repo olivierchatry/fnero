@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # The cartridge ROM is not in the repository. These are the tests that do without it; the full suite
+  # (ctest --test-dir build) needs a local ROM.
+  FILTER: "*V8 bit for bit,*ECMAScript*,*speedometer*,*race times*,*best lap*,*best-lap*,writePng*,*impact particles*,*jet trails*,looks for the ROM*,the file dialog*,*panorama seam*,*violet dithering*,*dust columns*,*rolls up behind the wings*,wreck:*,a saved ghost run*,satellaview: the practice menu*"
+
 jobs:
   build:
     name: ${{ matrix.name }}
@@ -54,12 +59,8 @@ jobs:
       - name: Build
         run: cmake --build build
 
-      # The cartridge ROM is not in the repository. These are the tests that do without it; the full suite
-      # (ctest --test-dir build) needs a local ROM.
       - name: Test
         run: build/fnero_tests -tc="$FILTER"
-        env:
-          FILTER: "*V8 bit for bit,*ECMAScript*,*speedometer*,*race times*,*best lap*,*best-lap*,writePng*,*impact particles*,*jet trails*,looks for the ROM*,the file dialog*,*panorama seam*,*violet dithering*,*dust columns*,*rolls up behind the wings*,wreck:*,a saved ghost run*,satellaview: the practice menu*"
 
       - name: Package
         run: |
@@ -75,6 +76,76 @@ jobs:
           name: fnero-${{ matrix.name }}
           path: fnero-${{ matrix.name }}.zip
           if-no-files-found: error
+
+  # The browser build (WebGPU), published on GitHub Pages from main.
+  web:
+    name: web
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      # The shader compilers run here, natively: glslang and spirv-cross at the project's pins, and naga
+      # for WGSL (cmake/shaders.cmake).
+      - name: Build the shader tools
+        run: |
+          cmake -S . -B build-host -G Ninja -DSDL_UNIX_CONSOLE_BUILD=ON
+          cmake --build build-host --target glslang-standalone spirv-cross
+
+      - name: Cache naga
+        id: naga
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/naga
+          key: naga-31.0.1-${{ runner.os }}
+
+      - name: Install naga
+        if: steps.naga.outputs.cache-hit != 'true'
+        run: cargo install naga-cli --version 31.0.1 --locked
+
+      - uses: mymindstorm/setup-emsdk@v16
+        with:
+          version: 7.0.5
+
+      - name: Configure
+        run: emcmake cmake -S . -B build-web -G Ninja "-DCMAKE_PROGRAM_PATH=$PWD/build-host/_deps/glslang-build/StandAlone;$PWD/build-host/_deps/spirv_cross-build"
+
+      - name: Build
+        run: cmake --build build-web --target fnero fnero_tests
+
+      # Same ROM-free tests, in Node: above all the bit-for-bit maths (cmake/wasm_fma.cmake). Left out: the
+      # file dialog test needs threads, the fog test a GPU.
+      - name: Test
+        run: node build-web/fnero_tests.js -tc="$FILTER" -tce="the file dialog*,*rolls up behind the wings*"
+
+      - name: Package
+        run: |
+          mkdir site
+          cp build-web/index.html build-web/fnero.js build-web/fnero.wasm assets/fonts/*-OFL.txt site/
+          cp third_party/spc/COPYING.LESSER site/spc-LGPL-2.1.txt
+          cp build-web/_deps/sdl3-src/LICENSE.txt site/SDL-zlib.txt
+          cp build-web/_deps/imgui-src/LICENSE.txt site/ImGui-MIT.txt
+          cp build-web/_deps/glm-src/copying.txt site/glm-MIT.txt
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  pages:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: web
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: true
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5
 
   release:
     if: startsWith(github.ref, 'refs/tags/')

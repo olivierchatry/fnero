@@ -3,7 +3,7 @@
 //
 // Contract:
 // - Call SDL_Init(SDL_INIT_VIDEO) before init(). init() creates the window, the GPU device (MSL on
-//   Metal, SPIR-V elsewhere) and claims the window for presentation. Env FNERO_GPU_DEBUG=1 turns on
+//   Metal, WGSL in the browser, SPIR-V elsewhere) and claims the window for presentation. Env FNERO_GPU_DEBUG=1 turns on
 //   SDL_GPU debug mode (pair with MTL_DEBUG_LAYER=1 on macOS).
 // - All GPU work of a frame (uploads, compute, render passes, ImGui) is recorded into ONE command
 //   buffer, cmd(), acquired lazily. Copy passes (Buffer/Texture uploads, mip generation) are recorded
@@ -18,6 +18,10 @@
 #include <SDL3/SDL.h>
 
 #include <cstdint>
+
+#ifndef SDL_GPU_SHADERFORMAT_WGSL  // SDL 3.5+, which only the browser build uses; others ignore the flag
+#define SDL_GPU_SHADERFORMAT_WGSL (1u << 6)
+#endif
 #include <map>
 
 namespace fnero::gfx {
@@ -39,6 +43,7 @@ class Device {
   SDL_Window* window = nullptr;
   SDL_GPUTextureFormat swapchainFormat = SDL_GPU_TEXTUREFORMAT_INVALID;
   bool msl = false;  // shader format in use (true: Metal source, false: SPIR-V)
+  bool wgsl = false;  // the browser build's WebGPU (takes precedence over msl)
 
   SDL_GPUCommandBuffer* cmd();
   bool beginFrame();

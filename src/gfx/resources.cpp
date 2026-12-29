@@ -91,13 +91,46 @@ void Texture::upload(const void* pixels, uint32_t mip, uint32_t layer, bool flip
   region.h = h;
   region.d = d;
   // Cycle on the first subresource (see contract in resources.h).
-  SDL_UploadToGPUTexture(copy, &src, &region, mip == 0 && layer == 0);
+  if (dev_->wgsl && d > 1) {
+    // SDL's WebGPU backend (3.5.2) copies one slice's worth of a 3D upload: send the slices one by one.
+    region.d = 1;
+    for (uint32_t z = 0; z < d; z++) {
+      src.offset = z * (size / d);
+      region.z = z;
+      SDL_UploadToGPUTexture(copy, &src, &region, mip == 0 && layer == 0 && z == 0);
+    }
+  } else {
+    SDL_UploadToGPUTexture(copy, &src, &region, mip == 0 && layer == 0);
+  }
   SDL_EndGPUCopyPass(copy);
   SDL_ReleaseGPUTransferBuffer(dev_->gpu, tb);
 }
 
 void Texture::generateMipmaps() {
-  if (handle_ && desc_.mipLevels > 1) SDL_GenerateMipmapsForGPUTexture(dev_->cmd(), handle_.get());
+  if (!handle_ || desc_.mipLevels <= 1) return;
+  if (!dev_->wgsl || !desc_.cube) {
+    SDL_GenerateMipmapsForGPUTexture(dev_->cmd(), handle_.get());
+    return;
+  }
+  // SDL's WebGPU backend only generates the mips of plain 2D textures: each face goes through one.
+  TextureDesc flat = desc_;
+  flat.cube = false;
+  Texture face2d(*dev_, flat);
+  const auto copy = [&](SDL_GPUTexture* from, uint32_t fromLayer, SDL_GPUTexture* to, uint32_t toLayer, uint32_t first,
+                        uint32_t last) {
+    SDL_GPUCopyPass* pass = SDL_BeginGPUCopyPass(dev_->cmd());
+    for (uint32_t mip = first; mip < last; mip++) {
+      const SDL_GPUTextureLocation src{from, mip, fromLayer, 0, 0, 0}, dst{to, mip, toLayer, 0, 0, 0};
+      SDL_CopyGPUTextureToTexture(pass, &src, &dst, std::max(desc_.width >> mip, 1u), std::max(desc_.height >> mip, 1u),
+                                  1, false);
+    }
+    SDL_EndGPUCopyPass(pass);
+  };
+  for (uint32_t face = 0; face < 6; face++) {
+    copy(handle_.get(), face, face2d.get(), 0, 0, 1);
+    SDL_GenerateMipmapsForGPUTexture(dev_->cmd(), face2d.get());
+    copy(face2d.get(), 0, handle_.get(), face, 1, desc_.mipLevels);
+  }
 }
 
 Texture Texture::rgba8(Device& dev, uint32_t width, uint32_t height, const void* pixels, bool srgb, bool flipY,

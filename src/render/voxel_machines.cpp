@@ -114,28 +114,32 @@ void prewarmVoxelHovercrafts(const FZeroRomData& rom) {
   // A malformed ROM makes the hull split throw: carry each worker's error back to this thread
   // (an exception escaping a std::thread terminates the process), and join on every exit.
   std::vector<std::exception_ptr> errors(models.size());
+  const auto work = [&](size_t i) {
+    try {
+      // Each worker owns its model's caches: the original-resolution parts' meshes, the fine meshes.
+      for (const HullPart& part : hullParts(*coarse[i])) partGeometry(part);
+      if (!coarse[i]->fineMeshes) built[i] = meshFineHull(rom, models[i].first, models[i].second);
+    } catch (...) {
+      errors[i] = std::current_exception();
+    }
+  };
+#ifdef __EMSCRIPTEN__
+  // No threads in the browser build: they need cross-origin isolation headers GitHub Pages cannot send.
+  for (size_t i = 0; i < models.size(); i++) work(i);
+#else
   std::vector<std::thread> workers;
   const auto joinAll = [&] {
     for (std::thread& worker : workers)
       if (worker.joinable()) worker.join();
   };
   try {
-    for (size_t i = 0; i < models.size(); i++) {
-      workers.emplace_back([&, i] {
-        try {
-          // Each worker owns its model's caches: the original-resolution parts' meshes, the fine meshes.
-          for (const HullPart& part : hullParts(*coarse[i])) partGeometry(part);
-          if (!coarse[i]->fineMeshes) built[i] = meshFineHull(rom, models[i].first, models[i].second);
-        } catch (...) {
-          errors[i] = std::current_exception();
-        }
-      });
-    }
+    for (size_t i = 0; i < models.size(); i++) workers.emplace_back(work, i);
   } catch (...) {
     joinAll();
     throw;
   }
   joinAll();
+#endif
   for (const std::exception_ptr& error : errors)
     if (error) std::rethrow_exception(error);
   for (size_t i = 0; i < models.size(); i++)

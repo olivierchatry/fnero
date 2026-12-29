@@ -46,7 +46,8 @@ ivec3 cellIndex() { return ivec3(gl_GlobalInvocationID); }
 vec3 cellWorld(ivec3 i) { return uOrigin + (vec3(i) + 0.5) * uCell; }
 bool inBox(ivec3 i) { return all(greaterThanEqual(i, ivec3(0))) && all(lessThan(i, CELLS)); }
 // Cell i, or calm air outside the box.
-vec4 cellAt(sampler3D tex, ivec3 i) { return inBox(i) ? texelFetch(tex, i, 0) : vec4(0.0); }
+// A macro, not a function: the WGSL build (cmake/wgsl_source.cmake) cannot pass a sampler to a function.
+#define cellAt(tex, i) (inBox(i) ? texelFetch(tex, i, 0) : vec4(0.0))
 
 float hash2(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));

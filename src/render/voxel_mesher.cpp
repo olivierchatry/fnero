@@ -962,7 +962,7 @@ VoxelTrackRenderer::VoxelTrackRenderer(gfx::Device& dev, const BuiltVoxelTrack& 
     info.address_mode_u = info.address_mode_v = info.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
     info.min_lod = 0;
     info.max_lod = 1000.0f;
-    info.enable_anisotropy = true;
+    info.enable_anisotropy = !dev.wgsl;  // WebGPU allows it only when every filter is linear
     info.max_anisotropy = 8;
     deckSampler_ = {dev.gpu, SDL_CreateGPUSampler(dev.gpu, &info)};
     for (const TrackMesh& m : built.meshes) {

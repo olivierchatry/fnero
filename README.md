@@ -24,13 +24,27 @@ Put your cartridge file at `rom/F-Zero (Europe).sfc`. Git ignores it. You can al
 
 Put a BS F-Zero Grand Prix 2 dump (`.smc` or `.sfc`) in the same `rom/` folder and press `Tab` on the title screen to switch games. Each game keeps its own machines, courses, menus and records. It runs at 60 Hz. Beat a ghost in practice and your run becomes the new ghost, as on the original.
 
+### In the browser
+
+The game also runs in a browser with WebGPU (recent Chrome or Edge, Safari 26, Firefox 141+ on Windows): GitHub Actions publishes `main` to this repository's GitHub Pages site. Drop your ROM onto the page or click to browse. Nothing is uploaded, and the page forgets the ROM and your records when you close it.
+
+To build it, you need [Emscripten](https://emscripten.org) 7.0.5, [naga](https://crates.io/crates/naga-cli) (`cargo install naga-cli`, for the WGSL shaders), and the native build above for its shader compilers:
+
+```bash
+emcmake cmake -S . -B build-web -G Ninja "-DCMAKE_PROGRAM_PATH=$PWD/build/_deps/glslang-build/StandAlone;$PWD/build/_deps/spirv_cross-build"
+cmake --build build-web --target fnero
+python3 -m http.server -d build-web   # then open http://localhost:8000
+```
+
+It uses SDL's 3.5 preview, the first with a WebGPU backend, and gives up threads, hardware shadow filtering and anisotropic filtering. The simulation stays bit for bit: `node build-web/fnero_tests.js` runs the tests.
+
 The European ROM defaults to **50 Hz PAL**. The menu also offers 60 Hz, which runs the same simulation ticks 20% faster. Rendering interpolates between ticks at the display refresh rate. Rev shortly before the green signal for a quick start. Holding the throttle for the full countdown overheats the engine.
 
 ## Tests and tools
 
 - `ctest --test-dir build --output-on-failure` runs the parser, physics, AI, audio and rendering tests. They need the European ROM. The [Satellaview tests](tests/satellaview_test.cpp) also look for `rom/BS F-Zero Grand Prix 2.smc` (or the path in `FNERO_BS_ROM`) and are skipped without it.
 - `build/fnero_export_vox [--fine] [rom] [output-folder]` writes the four ships as editable MagicaVoxel files, to `exports/vox/` by default. Rerunning replaces those files. `--fine` exports the double-resolution hulls drawn in the game.
-- [GitHub Actions](.github/workflows/build.yml) builds macOS (Apple silicon), Linux and Windows on every push to `main` and every pull request, and attaches the binaries to the run. Pushing a tag that starts with `v` also publishes them as a release. The ROM is not in the repository, so only the tests that do without it run there.
+- [GitHub Actions](.github/workflows/build.yml) builds macOS (Apple silicon), Linux, Windows and the browser on every push to `main` and every pull request, and attaches the binaries to the run. Each push to `main` also deploys the browser build to GitHub Pages. Pushing a tag that starts with `v` also publishes them as a release. The ROM is not in the repository, so only the tests that do without it run there.
 
 ## Layout
 
@@ -38,7 +52,7 @@ The European ROM defaults to **50 Hz PAL**. The menu also offers 60 Hz, which ru
 | --- | --- |
 | `src/app`, `src/game`, `src/ui` | Main loop, input, championship, menus and HUD |
 | `src/rom`, `src/engine` | ROM parser and race simulation |
-| `src/render`, `src/gfx`, `shaders` | Voxel renderer, SDL_GPU layer and GLSL shaders (compiled to SPIR-V and Metal at build time) |
+| `src/render`, `src/gfx`, `shaders` | Voxel renderer, SDL_GPU layer and GLSL shaders (compiled to SPIR-V and Metal at build time, and WGSL for the browser) |
 | `src/audio`, `third_party/spc` | Sound driver and SPC700 emulator |
 | `src/tools`, `tests`, `cmake`, `assets` | VOX exporter, tests, build scripts, fonts and icon |
 
