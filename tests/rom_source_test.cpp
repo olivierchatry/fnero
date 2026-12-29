@@ -71,6 +71,7 @@ TEST_CASE("the file dialog answer reaches a live inbox and is dropped after tear
     }
     RomDialogInbox::callback(token, files, 0);
   }
+#ifndef __EMSCRIPTEN__  // The browser build has no threads.
   {
     // Completion on another thread, racing with teardown (run under ASan / TSan to see it).
     auto inbox = std::make_shared<RomDialogInbox>();
@@ -80,4 +81,5 @@ TEST_CASE("the file dialog answer reaches a live inbox and is dropped after tear
     inbox.reset();
     dialog.join();
   }
+#endif
 }

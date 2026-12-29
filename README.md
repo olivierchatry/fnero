@@ -28,15 +28,15 @@ Put a BS F-Zero Grand Prix 2 dump (`.smc` or `.sfc`) in the same `rom/` folder a
 
 The game also runs in a browser with WebGPU (recent Chrome or Edge, Safari 26, Firefox 141+ on Windows): GitHub Actions publishes `main` to this repository's GitHub Pages site. Drop your ROM onto the page or click to browse. Nothing is uploaded, and the page forgets the ROM and your records when you close it.
 
-To build it, you need [Emscripten](https://emscripten.org) 7.0.5, [naga](https://crates.io/crates/naga-cli) (`cargo install naga-cli`, for the WGSL shaders), and the native build above for its shader compilers:
+To build it, you need [Emscripten](https://emscripten.org) 7.0.5, [naga](https://crates.io/crates/naga-cli) (`cargo install naga-cli --version 31.0.1 --locked`), and the native build above for its shader compilers.
 
 ```bash
 emcmake cmake -S . -B build-web -G Ninja "-DCMAKE_PROGRAM_PATH=$PWD/build/_deps/glslang-build/StandAlone;$PWD/build/_deps/spirv_cross-build"
-cmake --build build-web --target fnero
+cmake --build build-web --target fnero fnero_tests
 python3 -m http.server -d build-web   # then open http://localhost:8000
 ```
 
-It uses SDL's 3.5 preview, the first with a WebGPU backend, and gives up threads, hardware shadow filtering and anisotropic filtering. The simulation stays bit for bit: `node build-web/fnero_tests.js` runs the tests.
+It uses SDL's 3.5 preview, the first with a WebGPU backend, and gives up threads, hardware shadow filtering and anisotropic filtering. Run `node build-web/fnero_tests.js` to check the simulation bit for bit with your ROM. The Node build omits the GPU test and the threaded part of the file dialog test.
 
 The European ROM defaults to **50 Hz PAL**. The menu also offers 60 Hz, which runs the same simulation ticks 20% faster. Rendering interpolates between ticks at the display refresh rate. Rev shortly before the green signal for a quick start. Holding the throttle for the full countdown overheats the engine.
 
