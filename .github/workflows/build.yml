@@ -96,7 +96,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/naga
-          key: naga-31.0.1-${{ runner.os }}
+          key: naga-31.0.1-ubuntu-24.04-${{ runner.arch }}
 
       - name: Install naga
         if: steps.naga.outputs.cache-hit != 'true'
@@ -112,19 +112,22 @@ jobs:
       - name: Build
         run: cmake --build build-web --target fnero fnero_tests
 
-      # Same ROM-free tests, in Node: above all the bit-for-bit maths (cmake/wasm_fma.cmake). Left out: the
-      # file dialog test needs threads, the fog test a GPU.
+      # Same ROM-free tests, in Node: above all the bit-for-bit maths (cmake/wasm_fma.cmake). The
+      # threaded dialog check and GPU fog test skip themselves under Emscripten.
       - name: Test
-        run: node build-web/fnero_tests.js -tc="$FILTER" -tce="the file dialog*,*rolls up behind the wings*"
+        run: node build-web/fnero_tests.js -tc="$FILTER"
 
       - name: Package
         run: |
           mkdir site
-          cp build-web/index.html build-web/fnero.js build-web/fnero.wasm assets/fonts/*-OFL.txt site/
+          cp build-web/index.html build-web/icon.svg build-web/fnero.js build-web/fnero.wasm assets/fonts/*-OFL.txt site/
           cp third_party/spc/COPYING.LESSER site/spc-LGPL-2.1.txt
           cp build-web/_deps/sdl3-src/LICENSE.txt site/SDL-zlib.txt
           cp build-web/_deps/imgui-src/LICENSE.txt site/ImGui-MIT.txt
           cp build-web/_deps/glm-src/copying.txt site/glm-MIT.txt
+          cp "$(em-config EMSCRIPTEN_ROOT)/LICENSE" site/Emscripten-MIT.txt
+          cp "$(em-config EMSCRIPTEN_ROOT)/system/lib/libc/musl/COPYRIGHT" site/musl-MIT.txt
+          cp "$(em-config CACHE)/ports/emdawnwebgpu/emdawnwebgpu_pkg/webgpu_cpp/LICENSE" site/Dawn-BSD-3-Clause.txt
 
       - uses: actions/upload-pages-artifact@v5
         with:
@@ -139,7 +142,7 @@ jobs:
       id-token: write
     concurrency:
       group: pages
-      cancel-in-progress: true
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
