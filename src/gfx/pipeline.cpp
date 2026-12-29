@@ -66,12 +66,15 @@ SDL_GPUShader* makeShader(Device& dev, SDL_GPUShaderStage stage, ShaderSource sr
   info.num_storage_textures = r.roStorageTextures + r.rwStorageTextures;
   info.num_storage_buffers = r.roStorageBuffers + r.rwStorageBuffers;
   info.num_uniform_buffers = r.uniformBuffers;
+#ifdef __EMSCRIPTEN__
   if (dev.wgsl) {
     info.format = SDL_GPU_SHADERFORMAT_WGSL;
     info.code = reinterpret_cast<const Uint8*>(src.wgsl);
     info.code_size = std::strlen(src.wgsl);
     info.entrypoint = "main";
-  } else if (dev.msl) {
+  } else
+#endif
+  if (dev.msl) {
     info.format = SDL_GPU_SHADERFORMAT_MSL;
     info.code = reinterpret_cast<const Uint8*>(src.msl);
     info.code_size = std::strlen(src.msl);
@@ -194,12 +197,15 @@ Pipeline::Pipeline(Device& dev, const PipelineDesc& d) {
 ComputePipeline::ComputePipeline(Device& dev, ShaderSource src) {
   const Reflection r = reflect(src.msl);
   SDL_GPUComputePipelineCreateInfo info{};
+#ifdef __EMSCRIPTEN__
   if (dev.wgsl) {
     info.format = SDL_GPU_SHADERFORMAT_WGSL;
     info.code = reinterpret_cast<const Uint8*>(src.wgsl);
     info.code_size = std::strlen(src.wgsl);
     info.entrypoint = "main";
-  } else if (dev.msl) {
+  } else
+#endif
+  if (dev.msl) {
     info.format = SDL_GPU_SHADERFORMAT_MSL;
     info.code = reinterpret_cast<const Uint8*>(src.msl);
     info.code_size = std::strlen(src.msl);

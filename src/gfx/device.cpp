@@ -15,18 +15,33 @@ namespace fnero::gfx {
 
 bool Device::init(const char* title, int width, int height) {
   const bool debug = SDL_getenv("FNERO_GPU_DEBUG") != nullptr;  // SDL_GPU validation
-  gpu = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_WGSL, debug, nullptr);
+#ifdef __EMSCRIPTEN__
+  gpu = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_WGSL, debug, nullptr);
+#else
+  gpu = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL, debug, nullptr);
+#endif
   SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
 #ifdef __EMSCRIPTEN__
   flags |= SDL_WINDOW_FILL_DOCUMENT;  // the canvas follows the browser window
 #endif
   window = SDL_CreateWindow(title, width, height, flags);
   if (!gpu || !window || !SDL_ClaimWindowForGPUDevice(gpu, window)) {
-    SDL_Log("gfx: GPU init failed: %s", SDL_GetError());
+    const char* err = SDL_GetError();
+    SDL_Log("gfx: GPU init failed: %s", err);
+    if (gpu) SDL_DestroyGPUDevice(gpu);
+    if (window) SDL_DestroyWindow(window);
+    gpu = nullptr;
+    window = nullptr;
+#ifdef __EMSCRIPTEN__
+    // main() returning 1 after an Asyncify suspend does not trigger onAbort, leaving a blank page.
+    EM_ASM({ Module.onAbort?.(UTF8ToString($0) || 'WebGPU initialization failed'); }, err ? err : "");
+#endif
     return false;
   }
   msl = (SDL_GetGPUShaderFormats(gpu) & SDL_GPU_SHADERFORMAT_MSL) != 0;
+#ifdef __EMSCRIPTEN__
   wgsl = (SDL_GetGPUShaderFormats(gpu) & SDL_GPU_SHADERFORMAT_WGSL) != 0;
+#endif
   swapchainFormat = SDL_GetGPUSwapchainTextureFormat(gpu, window);
   SDL_Log("gfx: GPU driver %s, swapchain format %d", SDL_GetGPUDeviceDriver(gpu), int(swapchainFormat));
   return true;

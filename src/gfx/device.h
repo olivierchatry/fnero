@@ -18,10 +18,6 @@
 #include <SDL3/SDL.h>
 
 #include <cstdint>
-
-#ifndef SDL_GPU_SHADERFORMAT_WGSL  // SDL 3.5+, which only the browser build uses; others ignore the flag
-#define SDL_GPU_SHADERFORMAT_WGSL (1u << 6)
-#endif
 #include <map>
 
 namespace fnero::gfx {

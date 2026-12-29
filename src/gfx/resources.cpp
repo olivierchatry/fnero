@@ -71,13 +71,25 @@ Texture::Texture(Device& dev, const TextureDesc& desc) : dev_(&dev), desc_(desc)
 void Texture::upload(const void* pixels, uint32_t mip, uint32_t layer, bool flipY) {
   if (!handle_) return;
   const uint32_t w = std::max(1u, desc_.width >> mip), h = std::max(1u, desc_.height >> mip), d = std::max(1u, desc_.depth >> mip);
-  const uint32_t size = SDL_CalculateGPUTextureFormatSize(desc_.format, w, h, d);
-  const uint32_t row = size / h;
+  const uint32_t slice = SDL_CalculateGPUTextureFormatSize(desc_.format, w, h, 1);
+  const uint32_t align = std::max(4u, SDL_GPUTextureFormatTexelBlockSize(desc_.format));
+  // WebGPU requires buffer copy offsets aligned to 4 bytes and the format's texel block size.
+  const uint32_t stride = (dev_->wgsl && d > 1) ? ((slice + align - 1) / align) * align : slice;
+  const uint32_t size = stride * d;
+  const uint32_t row = slice / h;
   SDL_GPUTransferBuffer* tb = stage(*dev_, size, [&](uint8_t* dst) {
     const auto* src = static_cast<const uint8_t*>(pixels);
-    if (!flipY) std::memcpy(dst, src, size);
-    else
-      for (uint32_t y = 0; y < h; y++) std::memcpy(dst + y * row, src + (h - 1 - y) * row, row);
+    if (!flipY && stride == slice) {
+      std::memcpy(dst, src, size);
+    } else {
+      for (uint32_t z = 0; z < d; z++) {
+        uint8_t* dstSlice = dst + size_t(z) * stride;
+        const uint8_t* srcSlice = src + size_t(z) * slice;
+        if (!flipY) std::memcpy(dstSlice, srcSlice, slice);
+        else
+          for (uint32_t y = 0; y < h; y++) std::memcpy(dstSlice + y * row, srcSlice + (h - 1 - y) * row, row);
+      }
+    }
   });
   if (!tb) return;
   SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(dev_->cmd());
@@ -95,7 +107,7 @@ void Texture::upload(const void* pixels, uint32_t mip, uint32_t layer, bool flip
     // SDL's WebGPU backend (3.5.2) copies one slice's worth of a 3D upload: send the slices one by one.
     region.d = 1;
     for (uint32_t z = 0; z < d; z++) {
-      src.offset = z * (size / d);
+      src.offset = z * stride;
       region.z = z;
       SDL_UploadToGPUTexture(copy, &src, &region, mip == 0 && layer == 0 && z == 0);
     }
@@ -115,7 +127,9 @@ void Texture::generateMipmaps() {
   // SDL's WebGPU backend only generates the mips of plain 2D textures: each face goes through one.
   TextureDesc flat = desc_;
   flat.cube = false;
+  flat.depth = 1;
   Texture face2d(*dev_, flat);
+  if (!face2d.get()) return;
   const auto copy = [&](SDL_GPUTexture* from, uint32_t fromLayer, SDL_GPUTexture* to, uint32_t toLayer, uint32_t first,
                         uint32_t last) {
     SDL_GPUCopyPass* pass = SDL_BeginGPUCopyPass(dev_->cmd());
