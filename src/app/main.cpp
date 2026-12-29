@@ -20,6 +20,9 @@
 #include <SDL3/SDL_main.h>
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -1049,14 +1052,17 @@ int main(int argc, char** argv) {
 
   // Scripted capture runs stay silent (the audio engine still runs, on SDL's dummy driver).
   if (opt.frames > 0) SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
-  if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
-    SDL_Log("SDL_Init: %s", SDL_GetError());
-    return 1;
-  }
+  const bool initialized = SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
+  if (!initialized) SDL_Log("SDL_Init: %s", SDL_GetError());
   int rc = 1;
   {
     fnero::gfx::Device dev;
-    if (dev.init("F-NERO \u2014 F-Zero SNES 3D Voxel Edition", 1280, 720)) {
+    const bool ready = initialized && dev.init("F-NERO \u2014 F-Zero SNES 3D Voxel Edition", 1280, 720);
+#ifdef __EMSCRIPTEN__
+    // navigator.gpu can exist without a usable adapter. Asyncify may have yielded while SDL checked.
+    EM_ASM({ Module['onVideoInit']?.(!!$0); }, ready);
+#endif
+    if (ready) {
       dev.initImGui();
       {
         fnero::App app(dev, std::move(opt));

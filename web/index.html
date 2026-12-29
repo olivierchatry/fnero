@@ -7,31 +7,43 @@
 <style>
   html, body { margin: 0; height: 100%; background: #000; color: #ccd; font: 16px/1.5 system-ui, sans-serif; overflow: hidden; }
   canvas { display: block; outline: none; }  /* SDL sizes it to the page */
-  #status { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 16px; }
+  #status { position: fixed; inset: 0; z-index: 1; background: #000; display: flex; overflow: auto; text-align: center; padding: 16px; }
   #status[hidden] { display: none; }
-  #status div { max-width: 36em; }
+  #status div { margin: auto; max-width: 36em; overflow-wrap: anywhere; }
   a { color: #8af; }
 </style>
 </head>
 <body>
-<canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
-<div id="status"><div>Loading…</div></div>
+<canvas id="canvas" tabindex="-1" aria-label="F-NERO. Drop your ROM or click Load ROM to play." oncontextmenu="event.preventDefault()"></canvas>
+<div id="status"><div>
+  <span role="status">Loading…</span>
+  <p hidden>Try a browser with WebGPU and hardware acceleration enabled, or
+    <a href="https://github.com/olivierchatry/fnero/releases">download the game</a> for Windows, macOS or Linux.</p>
+</div></div>
 <script>
   const status = document.getElementById('status');
-  const show = (html) => { status.hidden = false; status.firstElementChild.innerHTML = html; };
+  function showError(message) {
+    // SDL_WINDOW_FILL_DOCUMENT moves everything except the canvas into a hidden container.
+    document.body.appendChild(status);
+    status.hidden = false;
+    status.querySelector('span').textContent = message;
+    status.querySelector('p').hidden = false;
+  }
   if (!navigator.gpu) {
-    show('F-NERO needs <b>WebGPU</b>: a recent Chrome or Edge, Safari 26, or Firefox 141 or later on Windows. ' +
-         'Or <a href="https://github.com/olivierchatry/fnero/releases">download the game</a> for Windows, macOS or Linux.');
+    showError('WebGPU is unavailable here.');
   } else {
     var Module = {
       canvas: document.getElementById('canvas'),
-      // The game asks for the cartridge file (ROM) itself: drop it onto the page or use Load ROM.
-      onRuntimeInitialized() { status.hidden = true; document.getElementById('canvas').focus(); },
-      onAbort(what) { show('The game stopped: ' + what + '<br>Reload the page to try again.'); },
-      printErr(text) { console.error(text); },
+      onVideoInit(ready) {
+        if (!ready) return showError('F-NERO could not start WebGPU on this device.');
+        status.hidden = true;
+        this.canvas.focus();
+      },
+      onAbort(what) { showError('The game stopped: ' + what + '. Reload the page to try again.'); },
     };
     const script = document.createElement('script');
     script.src = 'fnero.js';
+    script.onerror = () => showError('Could not load the game. Reload the page to try again.');
     document.body.appendChild(script);
   }
 </script>

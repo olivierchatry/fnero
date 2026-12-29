@@ -20,7 +20,7 @@ bool Device::init(const char* title, int width, int height) {
 #ifdef __EMSCRIPTEN__
   flags |= SDL_WINDOW_FILL_DOCUMENT;  // the canvas follows the browser window
 #endif
-  window = SDL_CreateWindow(title, width, height, flags);
+  if (gpu) window = SDL_CreateWindow(title, width, height, flags);
   if (!gpu || !window || !SDL_ClaimWindowForGPUDevice(gpu, window)) {
     SDL_Log("gfx: GPU init failed: %s", SDL_GetError());
     return false;
