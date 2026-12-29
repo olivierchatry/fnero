@@ -1,5 +1,6 @@
 #include "ui/snes_menu.h"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cmath>
