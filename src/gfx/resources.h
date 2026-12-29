@@ -83,7 +83,8 @@ class Texture {
  public:
   Texture() = default;
   Texture(Device& dev, const TextureDesc& desc);
-  // Tightly packed pixels of mip `mip`, cube face / layer `layer`.
+  // Tightly packed pixels of mip `mip`, cube face / layer `layer`. WebGPU needs four-byte aligned rows.
+  // flipY reverses rows within each slice and requires uncompressed pixels.
   void upload(const void* pixels, uint32_t mip = 0, uint32_t layer = 0, bool flipY = false);
   void generateMipmaps();  // needs SAMPLER | COLOR_TARGET usage and mipLevels > 1
   // RGBA8 helper (three DataTexture / CanvasTexture): srgb picks R8G8B8A8_UNORM_SRGB; mipmaps

@@ -71,13 +71,25 @@ Texture::Texture(Device& dev, const TextureDesc& desc) : dev_(&dev), desc_(desc)
 void Texture::upload(const void* pixels, uint32_t mip, uint32_t layer, bool flipY) {
   if (!handle_) return;
   const uint32_t w = std::max(1u, desc_.width >> mip), h = std::max(1u, desc_.height >> mip), d = std::max(1u, desc_.depth >> mip);
-  const uint32_t size = SDL_CalculateGPUTextureFormatSize(desc_.format, w, h, d);
-  const uint32_t row = size / h;
+  const uint32_t slice = SDL_CalculateGPUTextureFormatSize(desc_.format, w, h, 1);
+  const uint32_t row = SDL_CalculateGPUTextureFormatSize(desc_.format, w, 1, 1);
+  if (flipY && row * h != slice) {
+    SDL_Log("gfx: cannot flip block-compressed textures");
+    return;
+  }
+  if (dev_->wgsl && row % 4) {
+    // SDL 3.5.2 pads rows with WebGPU buffer copies, whose offsets and lengths must be multiples of four.
+    SDL_Log("gfx: WebGPU texture rows must be a multiple of four bytes");
+    return;
+  }
+  const uint32_t size = slice * d;
   SDL_GPUTransferBuffer* tb = stage(*dev_, size, [&](uint8_t* dst) {
     const auto* src = static_cast<const uint8_t*>(pixels);
     if (!flipY) std::memcpy(dst, src, size);
     else
-      for (uint32_t y = 0; y < h; y++) std::memcpy(dst + y * row, src + (h - 1 - y) * row, row);
+      for (uint32_t z = 0; z < d; z++)
+        for (uint32_t y = 0; y < h; y++)
+          std::memcpy(dst + z * slice + y * row, src + z * slice + (h - 1 - y) * row, row);
   });
   if (!tb) return;
   SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(dev_->cmd());
@@ -95,7 +107,7 @@ void Texture::upload(const void* pixels, uint32_t mip, uint32_t layer, bool flip
     // SDL's WebGPU backend (3.5.2) copies one slice's worth of a 3D upload: send the slices one by one.
     region.d = 1;
     for (uint32_t z = 0; z < d; z++) {
-      src.offset = z * (size / d);
+      src.offset = z * slice;
       region.z = z;
       SDL_UploadToGPUTexture(copy, &src, &region, mip == 0 && layer == 0 && z == 0);
     }
@@ -116,6 +128,7 @@ void Texture::generateMipmaps() {
   TextureDesc flat = desc_;
   flat.cube = false;
   Texture face2d(*dev_, flat);
+  if (!face2d.get()) return;
   const auto copy = [&](SDL_GPUTexture* from, uint32_t fromLayer, SDL_GPUTexture* to, uint32_t toLayer, uint32_t first,
                         uint32_t last) {
     SDL_GPUCopyPass* pass = SDL_BeginGPUCopyPass(dev_->cmd());
