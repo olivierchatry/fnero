@@ -900,6 +900,18 @@ int App::run() {
     }
   }
 
+  const auto receiveRom = [this](const std::string& path, bool load) {
+    if (load) loadRomFile(path);
+#ifdef __EMSCRIPTEN__
+    // SDL keeps a copy per drop or selection in MEMFS, even for rejected files. The parser owns its bytes now.
+    const auto dir = std::filesystem::path(path).parent_path();
+    if (dir.parent_path() == "/tmp/filedrop" || dir.parent_path() == "/tmp/filedialog") {
+      std::error_code ec;
+      std::filesystem::remove(path, ec);
+      std::filesystem::remove(dir, ec);
+    }
+#endif
+  };
   const uint64_t startNs = SDL_GetTicksNS();
   for (frameIndex_ = 0; running_ && frameIndex_ != opt_.frames; frameIndex_++) {
     const auto frameStart = std::chrono::steady_clock::now();
@@ -914,13 +926,11 @@ int App::run() {
           break;
         case SDL_EVENT_KEY_DOWN: handleKey(e.key); break;
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN: handlePad(e.gbutton); break;
-        case SDL_EVENT_DROP_FILE:
-          if (romOverlay_ || inMenu_) loadRomFile(e.drop.data);
-          break;
+        case SDL_EVENT_DROP_FILE: receiveRom(e.drop.data, romOverlay_ || inMenu_); break;
         default: break;
       }
     }
-    if (const std::optional<std::string> path = romDialog_->take()) loadRomFile(*path);
+    if (const std::optional<std::string> path = romDialog_->take()) receiveRom(*path, true);
     audio_.pump();
     // UI clicks of the previous frame (applied once its GPU work was submitted).
     std::vector<UiAction> actions;
