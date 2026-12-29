@@ -1,7 +1,8 @@
 # Included by CMakeLists.txt in the browser build: ImGui's SDL_GPU backend has shaders for Vulkan,
 # D3D12 and Metal only. Writes a copy of it with a WebGPU branch (the same two shaders in WGSL, SDL's
 # WebGPU binding layout) and sets FNERO_IMGUI_SDLGPU3 to that copy.
-file(READ ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlgpu3.cpp src)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${FNERO_IMGUI_SDLGPU3})
+file(READ ${FNERO_IMGUI_SDLGPU3} src)
 set(marker "#ifdef __APPLE__\n    else\n    {")
 string(FIND "${src}" "${marker}" at)
 if(at EQUAL -1)

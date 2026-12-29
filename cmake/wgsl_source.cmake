@@ -7,7 +7,10 @@
 # so a shader cannot pass a sampler to its own functions (use a macro). Storage images (group 1) and
 # uniform blocks (groups 1 and 3, compute 2) already match SDL's WGSL layout.
 file(READ ${IN} src)
-set(re "(VERT|FRAG|COMP)_TEX\\(([0-9]+)\\) (sampler(2D|3D|Cube|2DShadow)) ([A-Za-z0-9_]+);")
+# Expanding a commented-out declaration would put a live #define on the next line.
+string(REGEX REPLACE "//[^\n]*|/\\*([^*]|\\*+[^*/])*\\*+/" " " src "${src}")
+set(ws "[ \t\n]")
+set(re "(VERT|FRAG|COMP)_TEX${ws}*\\(${ws}*([0-9]+)${ws}*\\)${ws}+(sampler(2D|3D|Cube|2DShadow))${ws}+([A-Za-z0-9_]+)${ws}*;")
 string(REGEX MATCH "${re}" decl "${src}")
 while(decl)
   set(group 0)
@@ -17,18 +20,16 @@ while(decl)
   math(EXPR t "2 * ${CMAKE_MATCH_2}")
   math(EXPR s "${t} + 1")
   set(dim ${CMAKE_MATCH_4})
-  set(samplerType sampler)
   if(dim STREQUAL "2DShadow")
     set(dim 2D)
-    set(samplerType samplerShadow)
   endif()
   set(name ${CMAKE_MATCH_5})
-  set(bindings "layout(set = ${group}, binding = ${t}) uniform texture${dim} ${name}_fnT; layout(set = ${group}, binding = ${s}) uniform ${samplerType} ${name}_fnS;")
-  if(samplerType STREQUAL "samplerShadow")
+  set(bindings "layout(set = ${group}, binding = ${t}) uniform texture${dim} ${name}_fnT; layout(set = ${group}, binding = ${s}) uniform sampler ${name}_fnS;")
+  if(CMAKE_MATCH_3 STREQUAL "sampler2DShadow")
     # SDL's WebGPU backend has no comparison samplers (gfx::Device::shadowSampler): compare by hand, as
     # LESS_OR_EQUAL does, at level 0 (no derivatives, so allowed in non-uniform control flow).
-    string(REPLACE "${samplerType}" "sampler" bindings "${bindings}")
-    string(REPLACE "texture(${name}," "fneroShadow_${name}(" src "${src}")
+    string(REGEX REPLACE "(^|[^A-Za-z0-9_])texture${ws}*\\(${ws}*${name}${ws}*,"
+      "\\1fneroShadow_${name}(" src "${src}")
     string(REPLACE "${decl}"
       "${bindings}\nfloat fneroShadow_${name}(vec3 c) { return step(c.z, textureLod(sampler2D(${name}_fnT, ${name}_fnS), c.xy, 0.0).r); }\n"
       src "${src}")
@@ -38,10 +39,10 @@ while(decl)
   string(REGEX MATCH "${re}" decl "${src}")
 endwhile()
 # WGSL entry points take no matrices: the instance matrix comes in as its four columns.
-string(REGEX REPLACE "layout\\(location = 4\\) in mat4 ([A-Za-z0-9_]+);"
+string(REGEX REPLACE "layout${ws}*\\(${ws}*location${ws}*=${ws}*4${ws}*\\)${ws}+in${ws}+mat4${ws}+([A-Za-z0-9_]+)${ws}*;"
   "layout(location = 4) in vec4 \\1_c0; layout(location = 5) in vec4 \\1_c1; layout(location = 6) in vec4 \\1_c2; layout(location = 7) in vec4 \\1_c3;\n#define \\1 mat4(\\1_c0, \\1_c1, \\1_c2, \\1_c3)\n"
   src "${src}")
-if(src MATCHES "in mat[234] ")
+if(src MATCHES "(^|[^A-Za-z0-9_])in${ws}+mat[234]${ws}")
   message(FATAL_ERROR "${IN}: a matrix vertex input other than the instance matrix at location 4")
 endif()
 file(WRITE ${OUT} "${src}")
