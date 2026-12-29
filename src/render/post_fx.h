@@ -25,8 +25,9 @@
 
 namespace fnero {
 
-/** Lights scattered by the participating medium: player + 4 rival exhausts, all 16 floodlights of a track. */
-inline constexpr int MAX_VOLUME_LIGHTS = 21;
+/** Lights scattered by the participating medium: player + 4 rival exhausts, the 4 start
+ * signals, all 16 floodlights of a track. */
+inline constexpr int MAX_VOLUME_LIGHTS = 25;
 
 /** A light scattered by the haze/fog. cosOuter < -1 means omnidirectional (point light). */
 struct VolumeLight {
@@ -43,6 +44,7 @@ struct FrameFx {
   const FogFluid* fog;
   std::vector<VolumeLight> lights;
   HorizonBeam skullBeam{};
+  double loss = 0;  // 1: the player's machine is gone, and with it the colour of all but the fire
 };
 
 class PostFx {

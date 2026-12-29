@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <numbers>
 #include <set>
 #include <unordered_map>
 #include <utility>
@@ -219,4 +220,69 @@ TEST_CASE("audio: a full ring never loses a track switch or a pause") {
   output->send({{AudioMessage::Type::pause, nullptr, {}, false}});
   output->render(out);
   CHECK(nonSilent(out));
+}
+
+// The start signals come from the song, the lights from the simulation. The jingle of the arrival on the
+// grid plays first, so the signals must begin with the first tick, not with the load.
+TEST_CASE("audio: the start signals sound with the lights after the arrival jingle") {
+  constexpr int32_t RATE = 48000;
+  for (const int32_t hz : {50, 60}) {
+    CAPTURE(hz);
+    RaceSession s = createRaceSession(audioRom(), 0, 0, GameMode::grand_prix, Difficulty::standard, hz);
+    auto output = std::make_unique<FZeroAudioEngine::Output>(RATE);
+    output->send({{AudioMessage::Type::load, program(audioRom().trackList[0]), {2, 0, 0, 0}}});
+    std::vector<float> jingle(static_cast<size_t>(RATE * 3.7) * 2), tick(static_cast<size_t>(RATE / hz) * 2);
+    output->render(jingle);
+    // Loudness of one signal note in a tick: 1174 Hz for the three red lights, 1395 Hz for the green one.
+    const auto level = [&](double freq) {
+      double re = 0, im = 0;
+      for (size_t i = 0; i < tick.size() / 2; i++) {
+        const double a = 2 * std::numbers::pi * freq * static_cast<double>(i) / RATE;
+        re += tick[i * 2] * std::cos(a), im += tick[i * 2] * std::sin(a);
+      }
+      return std::hypot(re, im) / static_cast<double>(tick.size() / 2);
+    };
+    constexpr double SOUNDING = 0.014;  // the signals reach 0.02, the idling engines under 0.013
+    RaceSound sound;
+    std::vector<int> lights;
+    std::vector<bool> red, green;
+    for (int n = 0; n < hz * 4; n++) {
+      const std::vector<RaceEvent> events = stepRaceSession(s, {});
+      for (const RaceEvent& e : events)
+        if (e.type == RaceEventType::countdown_tick || e.type == RaceEventType::countdown_go) lights.push_back(n);
+      output->send({{AudioMessage::Type::ports, nullptr, sound.frame(s, events, false)}});
+      output->render(tick);
+      red.push_back(level(1174) > SOUNDING);
+      green.push_back(level(1395) > SOUNDING);
+    }
+    REQUIRE(lights.size() == 4);
+    for (size_t i = 0; i < 4; i++) {  // silent up to 60 ms before the light, sounding within 60 ms after it
+      CAPTURE(i);
+      const auto heard = (i < 3 ? red : green).begin() + lights[i];
+      const int near = hz * 6 / 100, before = std::min(lights[i], hz * 4 / 10);
+      CHECK(std::find(heard - before, heard - near, true) == heard - near);
+      CHECK(std::find(heard - near, heard + near, true) != heard + near);
+    }
+  }
+}
+
+// The click used to end on the menu song: the race song started over after a pause.
+TEST_CASE("audio: a cursor or pause click leaves the song playing") {
+  const auto prog = program(audioRom().trackList[0]);
+  constexpr int32_t RATE = 48000;
+  // The click, then what follows it once `held` seconds have passed: released by hand or by the engine.
+  const auto run = [&](Ports click, double held, bool byEngine) {
+    auto output = std::make_unique<FZeroAudioEngine::Output>(RATE);
+    std::vector<float> settle(RATE * 3 * 2), down(static_cast<size_t>(std::lround(RATE * held)) * 2), out(RATE * 2);
+    output->send({{AudioMessage::Type::load, prog, {6, 0x9c, 0, 0}}});
+    output->render(settle);
+    output->send({{AudioMessage::Type::ports, nullptr, click}, byEngine});
+    output->render(down);
+    if (!byEngine) output->send({{AudioMessage::Type::ports, nullptr, {6, 0, 0, 0}}});
+    output->render(out);
+    CHECK(std::any_of(out.begin(), out.end(), nonZero));
+    return out;
+  };
+  for (const auto& [click, held] : {std::pair{Ports{6, 0x40, 0, 0}, 0.04}, std::pair{Ports{0x36, 0, 0, 0}, 0.08}})
+    CHECK((run(click, held, true) == run(click, held, false)));
 }

@@ -9,8 +9,8 @@
 //   the ground. It records compute passes into Device::cmd(): call it outside any open gfx::Pass, before the
 //   passes that draw the fog.
 // - air(): how far (xyz, world units) the air in a cell has been carried from where it was calm, and the
-//   ground fog in it (a). wake(): r wing vapour, g exhaust heat, ba the place on the wing where that
-//   vapour was shed (outwards from the tip, up), times r. Cell i is centred on origin + (i + 0.5) * FOG_CELL.
+//   ground fog in it (a). wake(): r how much the ships have gathered that fog (-1 cleared, 0 calm),
+//   g exhaust heat. Ships never add fog. Cell i is centred on origin + (i + 0.5) * FOG_CELL.
 #include <array>
 #include <glm/glm.hpp>
 #include <span>
@@ -30,9 +30,11 @@ inline constexpr double FOG_CELL = 0.4;  // world units: the box is 64 x 8 x 64
 struct FogShip {
   glm::vec3 pos, right, forward;  // hull centre and axes
   glm::vec3 moved;                // since the last step
-  float speed;                    // units/s
   float thrust;                   // exhaust, 0..2.4
   float loadLeft, loadRight;      // how hard each wing works, 0..1.5
+  // Of the hull, from its centre: half the width, the height, and where (forwards) it begins and ends.
+  // Zero width: no cockpit.
+  glm::vec4 cockpit{0.0f};
 };
 
 /** Air thrown outwards at once: a landing, a crash, an explosion. */

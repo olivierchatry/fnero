@@ -131,7 +131,6 @@ class App {
   void boot();
   void loadRomFile(const std::string& path, const std::string& label);
   void initializeRom(std::vector<uint8_t> bytes, const std::string& sourceLabel);
-  void loadPreview();
   void showPreview(std::unique_ptr<RaceSession> preview);
   void openMenu();
   void startRace(int32_t trackIdx, bool resetGp = false);
@@ -192,6 +191,7 @@ class App {
   bool bannerVisible_ = false;
   bool hudVisible_ = false;
   bool pauseVisible_ = false, pauseYes_ = false, gaveUp_ = false;
+  double giveUpSince_ = -1;  // when YES was answered, while the race fades out
   RaceResultView result_;           // the championship bookkeeping of the finished race
   ui::SnesResultView snesResult_;   // what the cartridge's result screens show
   double resultSince_ = 0, uiNow_ = 0;  // when the current result screen began, the UI clock
@@ -251,12 +251,8 @@ void App::initializeRom(std::vector<uint8_t> bytes, const std::string& sourceLab
   (void)previousSession;
 }
 
-// The practice preview session shown behind the menu (populateTrackGrid / league click handlers).
-void App::loadPreview() {
-  showPreview(std::make_unique<RaceSession>(createRaceSession(*rom_, selectedTrackIndex_, selectedMachine_,
-                                                              GameMode::practice, Difficulty::standard, tickRateHz_, false)));
-}
-
+// The course behind the title screen. It is not reloaded when the menu picks another one: building a course
+// takes a third of a second, and the select screen is opaque.
 void App::showPreview(std::unique_ptr<RaceSession> preview) {
   // The scene holds references into the session: the old one stays alive until the scene moved on.
   scene_.loadRaceSession(*preview);
@@ -273,10 +269,14 @@ void App::openMenu() {
   }
   hudVisible_ = false;
   pauseVisible_ = false;
+  giveUpSince_ = -1;
   snesMenu_.reset();
 }
 
-constexpr double kIntroSec = 3.2;
+constexpr double kGiveUpSec = 0.66;  // from YES to the results: the audio engine's giveUp()
+constexpr double kLostSongSec = 1.4;  // from the explosion to the song of defeat: RaceSound
+constexpr double kWreckSec = 4.6;     // and to the results, for the wreck to burn out
+constexpr double kIntroSec = 3.7;  // the cartridge's 185 PAL frames, the length of its jingle
 
 void App::startRace(int32_t trackIdx, bool resetGp) {
   if (!rom_) return;
@@ -286,6 +286,7 @@ void App::startRace(int32_t trackIdx, bool resetGp) {
   inMenu_ = false;
   resultShown_ = false;
   pauseVisible_ = false;
+  giveUpSince_ = -1;
   gaveUp_ = false;
   hudVisible_ = true;
   scene_.hidePlayer = false;
@@ -298,22 +299,29 @@ void App::startRace(int32_t trackIdx, bool resetGp) {
 
   lastTime_ = -1;  // performance.now() at the next frame
   accumulator_ = 0;
-  if (opt_.autoplay >= 0) {
-    showBanner("3", 1.1);
-  } else {  // the SNES intro: the camera circles down onto the grid, then the countdown starts
-    scene_.startIntro(kIntroSec);
+  // The scripted flow shows the intro on its retry only: it needs its frames for racing.
+  const bool intro = opt_.flowTest ? !resetGp : opt_.autoplay < 0;
+  scene_.startIntro(intro ? kIntroSec : 0);
+  if (intro) {  // the SNES intro: the camera circles down onto the grid, then the countdown starts
     showBanner((selectedMode_ == GameMode::grand_prix ? std::to_string(trackIdx % 5 + 1) + ". " : std::string()) +
                    activeSession_->track->meta.name,
                kIntroSec);
   }
-  audio_.load(rom_->rawRom, &activeSession_->track->meta);
+  // The start signals are timed by the song itself: with the intro, they begin with the first simulation
+  // tick (RaceSound), and the arrival jingle plays until then.
+  audio_.load(rom_->rawRom, &activeSession_->track->meta, intro ? Ports{2, 0, 0, 0} : Ports{1, 1, 0, 0});
 }
 
 void App::togglePause() {
   if (!activeSession_ || inMenu_ || resultShown_) return;
   RaceSession& s = *activeSession_;
+  // As on the cartridge, START does nothing before the green light or once the race is over.
+  const RacerState& p = *s.player;
+  if (p.exploded && p.explodeTimer >= s.tickRateHz * kLostSongSec) return showRaceResult();  // but for the wreck: seen enough
+  if (giveUpSince_ >= 0 || (!s.paused && (!s.raceStarted || p.finished || p.exploded || p.rankedOut))) return;
   s.paused = !s.paused;
-  audio_.pause(s.paused);
+  if (s.paused) audio_.pause();
+  else audio_.resume();
   pauseVisible_ = s.paused;
   pauseYes_ = false;
 }
@@ -349,7 +357,7 @@ void App::showRaceResult() {
 }
 
 void App::updateHud(double dtSec) {
-  // Countdown & announcement banner decay
+  // Announcement banner decay
   if (bannerTimeout_ > 0) {
     bannerTimeout_ -= dtSec;
     if (bannerTimeout_ <= 0) {
@@ -392,6 +400,16 @@ void App::frameLoop(double now) {
 
   const double fixedStep = 1.0 / session.tickRateHz;
   if (session.paused) {
+    if (giveUpSince_ >= 0) {  // the race stays frozen, and none of its sounds goes on behind the results
+      const double sec = now / 1000 - giveUpSince_;
+      audio_.giveUp(sec);
+      if (sec >= kGiveUpSec) {
+        giveUpSince_ = -1;
+        pauseVisible_ = false;
+        gaveUp_ = true;
+        showRaceResult();
+      }
+    }
     // C++ only (codex final review, finding 13): a resize recreates the scene targets and a camera
     // change moves the view; draw the frozen pose again, without advancing simulation time.
     if (!sceneRendered_) {
@@ -404,7 +422,6 @@ void App::frameLoop(double now) {
     scene_.syncSession(session, {}, rawDt, 0);
     sceneRendered_ = true;
     updateHud(rawDt);
-    if (!scene_.introActive()) showBanner("3", 1.1);
     return;
   }
   accumulator_ += rawDt;
@@ -428,9 +445,7 @@ void App::frameLoop(double now) {
   // Handle HUD announcements for key race events
   for (const RaceEvent& ev : allEvents) {
     const bool mine = ev.racerId == session.player->id;
-    if (ev.type == RaceEventType::countdown_tick) showBanner(std::to_string(session.countdownPhase), 0.9);
-    else if (ev.type == RaceEventType::countdown_go) showBanner("GO!!", 0.9);
-    else if (ev.type == RaceEventType::final_lap && mine) showBanner("FINAL LAP!", 1.8);
+    if (ev.type == RaceEventType::final_lap && mine) showBanner("FINAL LAP!", 1.8);
     else if (ev.type == RaceEventType::boost_start && mine) showBanner("S-JET!", 0.7);
     else if (ev.type == RaceEventType::race_finish && mine) showBanner("FINISH!!", 1.6);
   }
@@ -442,7 +457,7 @@ void App::frameLoop(double now) {
   // Trigger results modal shortly after finish, rank-out, or explosion
   const RacerState& pl = *session.player;
   if (!resultShown_) {
-    if (pl.exploded && pl.explodeTimer >= session.tickRateHz * 1.4) {
+    if (pl.exploded && pl.explodeTimer >= session.tickRateHz * kWreckSec) {
       showRaceResult();
     } else if (pl.rankedOut || (pl.finished && session.frameCount > 10)) {
       // Give a brief victory glide before showing results
@@ -483,11 +498,9 @@ void App::handleAction(const UiAction& a) {
     case UiAction::league:
       selectedLeague_ = a.value;
       selectedTrackIndex_ = selectedLeague_ * 5;
-      if (rom_ && inMenu_) loadPreview();
       break;
     case UiAction::track:
       selectedTrackIndex_ = a.value;
-      if (rom_ && inMenu_) loadPreview();
       break;
     case UiAction::difficulty:
       selectedDifficulty_ = Difficulty(a.value);
@@ -538,25 +551,27 @@ void App::handlePad(const SDL_GamepadButtonEvent& b) {
   in.confirm = b.button == SDL_GAMEPAD_BUTTON_SOUTH || b.button == SDL_GAMEPAD_BUTTON_START;
   in.back = b.button == SDL_GAMEPAD_BUTTON_EAST || b.button == SDL_GAMEPAD_BUTTON_BACK;
   if (inMenu_) menuInput(in);
-  else if (pauseVisible_) pauseInput(in);
+  else if (pauseVisible_) {  // only START answers, as on the cartridge: the gas button may be held
+    in.confirm = b.button == SDL_GAMEPAD_BUTTON_START;
+    in.back = false;
+    pauseInput(in);
+  }
   else if (resultShown_) resultInput(in);
   else if (b.button == SDL_GAMEPAD_BUTTON_START) togglePause();
 }
 
 // GIVE UP ? YES / NO. Giving up ends the race on the result screens, at the price of a machine.
 void App::pauseInput(const ui::SnesMenuInput& in) {
+  if (giveUpSince_ >= 0) return;
   if (in.left || in.right) {
+    if (pauseYes_ == in.left) return;
     pauseYes_ = in.left;
-    audio_.menuSelect();
+    audio_.pause();
   } else if (in.back) {
     togglePause();
   } else if (in.confirm) {
-    const bool giveUp = pauseYes_;
-    togglePause();
-    if (giveUp) {
-      gaveUp_ = true;
-      showRaceResult();
-    }
+    if (pauseYes_) giveUpSince_ = uiNow_;
+    else togglePause();
   }
 }
 
@@ -604,13 +619,15 @@ void App::handleKey(const SDL_KeyboardEvent& key) {
   }
   const SDL_Scancode code = key.scancode;
   if (pauseVisible_ || resultShown_) {  // the cartridge's pause question and result screens
+    if (key.repeat) return;
     ui::SnesMenuInput in;
     in.up = code == SDL_SCANCODE_UP || code == SDL_SCANCODE_W;
     in.down = code == SDL_SCANCODE_DOWN || code == SDL_SCANCODE_S;
     in.left = code == SDL_SCANCODE_LEFT || code == SDL_SCANCODE_A;
     in.right = code == SDL_SCANCODE_RIGHT || code == SDL_SCANCODE_D;
-    in.confirm = code == SDL_SCANCODE_RETURN || code == SDL_SCANCODE_KP_ENTER || code == SDL_SCANCODE_SPACE || code == SDL_SCANCODE_Z;
-    in.back = code == SDL_SCANCODE_ESCAPE || code == SDL_SCANCODE_BACKSPACE || code == SDL_SCANCODE_X || code == SDL_SCANCODE_P;
+    in.confirm = code == SDL_SCANCODE_RETURN || code == SDL_SCANCODE_KP_ENTER ||
+                 (resultShown_ && (code == SDL_SCANCODE_SPACE || code == SDL_SCANCODE_Z));  // Z is the gas
+    in.back = code == SDL_SCANCODE_ESCAPE || code == SDL_SCANCODE_P;  // never gives up
     if (pauseVisible_ && in != ui::SnesMenuInput{}) return pauseInput(in);
     if (resultShown_ && in != ui::SnesMenuInput{}) return resultInput(in);
   }
@@ -622,7 +639,8 @@ void App::handleKey(const SDL_KeyboardEvent& key) {
     audio_.toggleMute();
   } else if (code == SDL_SCANCODE_R && activeSession_) {
     startRace(activeSession_->track->meta.index, false);
-  } else if (code == SDL_SCANCODE_ESCAPE || code == SDL_SCANCODE_P) {
+  } else if (!key.repeat && (code == SDL_SCANCODE_ESCAPE || code == SDL_SCANCODE_P || code == SDL_SCANCODE_RETURN ||
+                             code == SDL_SCANCODE_KP_ENTER)) {
     togglePause();
   }
 }
@@ -690,11 +708,7 @@ void App::drawUi(double nowSec) {
       v.spares = gp ? gp_.spareMachines : -1;
       v.machine = p.machineIndex;
       v.boostCharges = p.boostCharges;
-      if (bannerVisible_) {
-        if (bannerText_ == "GO!!") v.sign = ui::SnesHudView::Sign::go;
-        else if (bannerText_ == "3" || bannerText_ == "2" || bannerText_ == "1") v.sign = ui::SnesHudView::Sign::ready;
-        else v.banner = bannerText_;
-      }
+      if (bannerVisible_ && !pauseVisible_) v.banner = bannerText_;
       ui::drawSnesHud(snesCanvas_, *rom_, v, s);
       if (pauseVisible_) ui::drawSnesPause(snesCanvas_, *rom_, pauseYes_, nowSec);
     }
@@ -703,6 +717,9 @@ void App::drawUi(double nowSec) {
       scene_.hidePlayer = snesMenu_.screen() == ui::SnesMenu::Screen::title;
     }
     snesLayer_.present(snesCanvas_, ImGui::GetBackgroundDrawList(), ImGui::GetIO().DisplayFramebufferScale.x);
+    if (giveUpSince_ >= 0)  // black after 30 PAL frames
+      ImGui::GetBackgroundDrawList()->AddRectFilled(
+          {0, 0}, viewport, IM_COL32(0, 0, 0, int(255 * std::clamp((nowSec - giveUpSince_) / 0.6, 0.0, 1.0))));
   }
   if (romOverlay_) {
     ImGui::SetNextWindowPos({0, 0});
@@ -859,7 +876,11 @@ int App::run() {
       };
       for (const auto& [at, action] : script)
         if (frameIndex_ == at) handleAction(action);
-      if (frameIndex_ == 300) togglePause();
+      if (frameIndex_ == 400) togglePause();  // the race starts at frame 394
+      ui::SnesMenuInput yes, start;
+      yes.left = start.confirm = true;
+      if (frameIndex_ == 425) pauseInput(yes);
+      if (frameIndex_ == 430) pauseInput(start);  // the results show from frame 470, then the retry
     }
 
     resize();
@@ -880,6 +901,9 @@ int App::run() {
       result_code_ = 1;
     } else if (!opt_.screenshot.empty() && (!screenshotWritten_ || !hdrChecked_)) {
       SDL_Log("fnero: FAILED: scripted run ended without %s", !screenshotWritten_ ? "a screenshot" : "the HDR NaN check");
+      result_code_ = 1;
+    } else if (opt_.pause && !pauseVisible_) {
+      SDL_Log("fnero: FAILED: --pause needs a race past its green light on the last frames");
       result_code_ = 1;
     } else if ((opt_.autoplay >= 0 || opt_.flowTest) && !rom_) {
       // C++ only (codex final review, finding 14): the ROM prompt alone must not pass a race run.

@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 
+#include "render/wreck.h"
+
 namespace fnero {
 
 namespace {
@@ -46,23 +48,40 @@ void VoxelParticleSystem::spawn(double x, double y, double z, double vx, double 
   p.gravity = gravity;
   // glow > 1 pushes the colour into HDR so the bloom pass picks it up.
   p.color = colorFromHex(colorHex) * glow;
+  p.heat = 0;
+}
+
+void VoxelParticleSystem::spark(const glm::dvec3& pos, const glm::dvec3& vel, double size, double maxAge, double heat, bool pops) {
+  VoxelParticle& p = particles[cursor];
+  spawn(pos.x, pos.y, pos.z, vel.x, vel.y, vel.z, 0xffffff, size, maxAge, -24);
+  p.heat = heat, p.pops = pops;
 }
 
 void VoxelParticleSystem::emitSparks(double x, double y, double z, int count, Carry carry, double intensity) {
-  const std::array<uint32_t, 4> cols{0xffffff, 0xffee55, 0xffaa22, 0xff7711};
   for (int i = 0; i < count; i++) {
-    const double a = random() * PI * 2;
-    const double spd = (2 + random() * 9) * intensity;
-    // Arguments are evaluated in order, like JS (each Math.random() call in sequence).
-    const double px = x + (random() - 0.5) * 0.6;
-    const double py = y + random() * 0.5;
-    const double pz = z + (random() - 0.5) * 0.6;
-    const double vx = carry.x * CARRY + std::cos(a) * spd;
-    const double vy = 3 + random() * 9 * intensity;
-    const double vz = carry.z * CARRY + std::sin(a) * spd;
-    const double size = 0.16 + random() * 0.26;
-    const double maxAge = 0.35 + random() * 0.4;
-    spawn(px, py, pz, vx, vy, vz, cols[i % cols.size()], size, maxAge, -28, 4);
+    const bool drop = i % 7 == 0;  // slow, thick, and hot for longer
+    const double a = random() * PI * 2, fast = random();
+    const double speed = (drop ? 3 + 6 * fast : 5 + 24 * fast * fast) * intensity;
+    const double up = (drop ? 5 + random() * 7 : 2 + random() * 17) * intensity;
+    const double size = drop ? 0.08 + random() * 0.07 : 0.04 + random() * 0.045;
+    const double life = drop ? 0.5 + random() * 0.5 : 0.25 + random() * 0.45;
+    const glm::dvec3 out(std::cos(a), 0, std::sin(a));
+    spark(glm::dvec3(x, y, z) + out * random() * 0.35, glm::dvec3(carry.x * CARRY, up, carry.z * CARRY) + out * speed, size, life,
+          drop ? 0.85 : 1.15, !drop && random() < 0.16);
+  }
+}
+
+void VoxelParticleSystem::emitGrind(double x, double y, double z, int count, Carry carry, double intensity) {
+  const double speed = std::hypot(carry.x, carry.z);
+  if (speed < 1e-6) return;
+  const glm::dvec3 ahead(carry.x / speed, 0, carry.z / speed), side(-ahead.z, 0, ahead.x);
+  for (int i = 0; i < count; i++) {
+    // Most stay with the hull for a moment; the few that the rail stops at once draw long lines.
+    const double lag = 0.03 + 0.3 * std::pow(random(), 2.5), spread = random() + random() - 1;
+    const double up = 2 + 16 * std::pow(random(), 1.5) * intensity;
+    spark(glm::dvec3(x, y, z) + ahead * (random() * 2.6 - 2.0) + side * (spread * 0.15),
+          ahead * (speed * (1 - lag)) + side * (spread * 13 * intensity) + glm::dvec3(0, up, 0), 0.04 + random() * 0.05,
+          0.2 + random() * 0.45, 1 + random() * 0.25, random() < 0.12);
   }
 }
 
@@ -116,7 +135,7 @@ void VoxelParticleSystem::clear() {
   matrixNeedsUpdate = true;
 }
 
-void VoxelParticleSystem::update(double dt) {
+void VoxelParticleSystem::update(double dt, Carry view, const glm::dvec3& eye) {
   bool anyChanged = false;
   for (int i = 0; i < MAX_PARTICLES; i++) {
     VoxelParticle& p = particles[i];
@@ -145,6 +164,21 @@ void VoxelParticleSystem::update(double dt) {
     p.ry += p.vry * dt;
 
     const double lifeFrac = 1 - p.age / p.maxAge;
+    if (p.heat > 0) {
+      const glm::dvec3 pos(p.x, p.y, p.z), vel(p.vx, p.vy, p.vz);
+      const double near = std::clamp((glm::distance(pos, eye) - 2) / 9, 0.0, 1.0);
+      instanceMatrix[i] = glm::mat4(streakMatrix(pos, vel - glm::dvec3(view.x, 0, view.z), p.size * std::min(1.0, lifeFrac * 2.5) * near, 0.027 * near));
+      instanceColor[i] = heatColor(p.heat * (0.36 + 0.64 * lifeFrac)) * float(1.3 + 1.1 * lifeFrac * lifeFrac);  // it thins out before it turns dark
+      if (p.pops && lifeFrac < 0.45) {
+        p.pops = false;
+        const double size = p.size;
+        for (int k = 0; k < 5; k++) {
+          const double a = random() * PI * 2, y = random() * 2 - 1, r = std::sqrt(1 - y * y);
+          spark(pos, vel + glm::dvec3(std::cos(a) * r, y, std::sin(a) * r) * (5 + random() * 5), size * 0.7, 0.1 + random() * 0.12, 1.1);
+        }
+      }
+      continue;
+    }
     const double sc = p.size * std::max(0.05, lifeFrac);
     dummy.position = {p.x, p.y, p.z};
     dummy.rotation = {p.rx, p.ry, 0};

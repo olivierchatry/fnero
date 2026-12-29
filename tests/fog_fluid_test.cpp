@@ -32,10 +32,15 @@ struct Wake {
     const glm::ivec3 c((glm::vec3(ship.x + right, y, ship.z + behind) - origin) / float(FOG_CELL));
     return glm::vec3(texel(air, glm::clamp(c, glm::ivec3(0), FOG_CELLS - 1)));
   }
+  // How much the fog there is gathered: 0 in calm fog, -1 where there is none left.
+  float gathered(float right, float y, float behind) const {
+    const glm::ivec3 c((glm::vec3(ship.x + right, y, ship.z + behind) - origin) / float(FOG_CELL));
+    return texel(wake, glm::clamp(c, glm::ivec3(0), FOG_CELLS - 1)).r;
+  }
 };
 
 // Flies for half a second over an endless road, with `load` on both wings.
-Wake fly(gfx::Device& dev, double fps, float load, glm::dvec2 wind = {0, 0}, bool wall = false) {
+Wake fly(gfx::Device& dev, double fps, float load, glm::dvec2 wind = {0, 0}, bool wall = false, glm::vec4 cockpit = {}) {
   FogFluid fog(dev);
   fog.wind = wind;
   DecodedTrack track{};
@@ -48,7 +53,7 @@ Wake fly(gfx::Device& dev, double fps, float load, glm::dvec2 wind = {0, 0}, boo
   const double step = SPEED / fps;
   for (int i = 0; i < int(fps / 2); i++) {
     ship.z -= step;
-    const FogShip s{glm::vec3(ship), {1, 0, 0}, {0, 0, -1}, {0, 0, float(-step)}, float(SPEED), 1, load, load};
+    const FogShip s{glm::vec3(ship), {1, 0, 0}, {0, 0, -1}, {0, 0, float(-step)}, 1, load, load, cockpit};
     fog.step(1 / fps, {ship.x, 0, ship.z}, {&s, load > 0 ? 1u : 0u});
   }
   Wake w{gfx::downloadTexture(dev, fog.air()), gfx::downloadTexture(dev, fog.wake()), fog.origin, glm::vec3(ship)};
@@ -82,14 +87,25 @@ TEST_CASE("the air rolls up behind the wings, and only there") {
       for (int x = 0; x < FOG_CELLS.x; x++) ripple = std::max(ripple, glm::length(glm::vec3(Wake::texel(calm.air, {x, y, z}))));
   CHECK(ripple < 0.01f);
 
-  // Right behind the wings (their tips are 2.4 out, 1.2 above the road) the air goes down on the inside of
-  // each tip and up on the outside.
+  // Behind the ship (its wingtips are 2.4 out, 1.2 above the road) the air turns up on the outside of each tip
+  // and down on the inside.
   const Wake w = fly(dev, 60, 1);
-  for (float side : {-1.0f, 1.0f}) {
-    CHECK(w.moved(side * 1.4f, 1.2f, 2.5f).y < -0.2f);
-    CHECK(w.moved(side * 3.6f, 1.2f, 2.5f).y > 0.2f);
-  }
+  for (float side : {-1.0f, 1.0f}) CHECK(w.moved(side * 3.6f, 1.2f, 6).y > w.moved(side * 1.4f, 1.2f, 6).y + 0.5f);
   CHECK(glm::length(w.moved(0, 1.2f, -12)) < 0.05f);  // nothing yet ahead of the ship
+
+  // It gathers the fog at the tips and leaves a clear lane, but adds no fog and leaves the rest alone.
+  for (float side : {-1.0f, 1.0f}) {
+    CHECK(w.gathered(side * 2.4f, 1.2f, 6) > 0.3f);
+    CHECK(std::abs(w.gathered(side * 12, 1.2f, 6)) < 0.01f);
+  }
+  CHECK(w.gathered(0, 1, 6) < -0.8f);
+  CHECK(w.gathered(0, 1, 10) < -0.6f);
+  CHECK(w.gathered(0, 1, -6) == 0);
+  float thickest = 0;
+  for (int z = 0; z < FOG_CELLS.z; z++)
+    for (int y = 0; y < FOG_CELLS.y; y++)
+      for (int x = 0; x < FOG_CELLS.x; x++) thickest = std::max(thickest, Wake::texel(w.air, {x, y, z}).a);
+  CHECK(thickest <= 1.11f);  // the thickest bank of ambientFog()
 
   // The wake is the same at every frame rate.
   const Wake fast = fly(dev, 120, 1);
@@ -113,6 +129,16 @@ TEST_CASE("the air rolls up behind the wings, and only there") {
     }
   CHECK(open > 0.3f);
   CHECK(inside < 0.05f);
+
+  // A cockpit parts the air: up over its top, out along its sides. Behind it the air closes again.
+  const glm::vec4 cockpit{0.9f, 2.3f, 2, -0.6f};
+  const Wake bare = fly(dev, 60, 0.01f), parted = fly(dev, 60, 0.01f, {0, 0}, false, cockpit);
+  const auto by = [&](float right, float y, float behind) { return parted.moved(right, y, behind) - bare.moved(right, y, behind); };
+  const float top = START.y + cockpit.y;
+  CHECK(by(0, top + 0.2f, 0).y > 0.25f);
+  for (float side : {-1.0f, 1.0f}) CHECK(by(side * 1.2f, top - 0.6f, 0).x * side > 0.15f);
+  CHECK(by(0, top + 0.2f, 5).y < by(0, top + 0.2f, 0).y * 0.6f);
+  CHECK(glm::length(by(0, top, -5)) < 0.05f);
 
   // The box goes along into a jump and never sinks into the road.
   FogFluid fog(dev);

@@ -9,7 +9,7 @@
 COMP_TEX(0) sampler3D tFlow;
 COMP_TEX(1) sampler3D tCarried;
 COMP_TEX(2) sampler3D tAir;   // last step: xyz units moved since calm, a ground fog
-COMP_TEX(3) sampler3D tWake;  // last step: r wing vapour, g exhaust heat, ba where on the wing it was born, times r
+COMP_TEX(3) sampler3D tWake;  // last step: r how much the fog is gathered (-1 cleared, 0 calm), g exhaust heat
 layout(rgba16f) COMP_RW(0, 4) uniform writeonly image3D outVel;
 layout(rgba16f) COMP_RW(1, 4) uniform writeonly image3D outAir;
 layout(rgba16f) COMP_RW(2, 4) uniform writeonly image3D outWake;
@@ -33,31 +33,55 @@ void main() {
   float h = 0.5 * uDt * since / uCell;
   for (int n = 0; n < 2; n++) from -= h * flow(from - 0.5 * h * flow(from));
 
+  // The hull and the cockpit on it part the air: it passes over the top and along the sides, and closes
+  // again behind them, but for a pocket. Air does not compress, so a ring of it keeps its area, until
+  // the push fades further out. This looks back in time: of the parts that passed in this step, the last
+  // comes first.
+  float gather = 0.0, outside = 1.0;
+  for (int k = 0; k < int(uCounts.x); k++) {
+    if (!near[k]) continue;
+    Ship s = uShips[k];
+    vec4 c = s.cockpit;
+    float behind[4] = float[4](STERN, min(-c.w, WING), -c.z, NOSE);
+    vec2 shift = vec2(0.0);
+    for (int n = 0; n < 4; n++) {
+      bool hull = n == 0 || n == 3, front = n > 1;
+      if (!hull && c.x <= 0.0 || !swept(s, behind[n], p, at, age)) continue;
+      at += shift;
+      vec2 size = hull ? vec2(2.4, 2.1) : vec2(c.x, 0.4 * c.y);
+      float above = at.y - (hull ? -0.4 : 0.6 * c.y);  // the road, the deck
+      vec2 o = vec2(at.x, max(above, 0.0)) / size;
+      float r2 = dot(o, o), r = sqrt(r2), was = sqrt(front ? max(r2 - 1.0, 0.0) : r2 + 0.4);
+      shift += o * size * (was / max(r, 1e-3) - 1.0) * smoothstep(-size.y, 0.0, above) * (1.0 - smoothstep(1.2, 2.2, r));
+      if (!front) continue;
+      outside *= smoothstep(0.75, 1.0, r);
+      gather = max(gather, (hull ? 0.4 : 1.0) * exp(-pow2(max(r - 1.0, 0.0) / 0.3)));
+    }
+    from += (s.right.xyz * shift.x + cross(s.right.xyz, s.forward.xyz) * shift.y) / uCell;
+  }
+
   vec3 old = from + vec3(uShift);
   bool known = all(greaterThan(old, vec3(0.0))) && all(lessThan(old, vec3(CELLS)));
   vec3 uvw = old / vec3(CELLS);
   float calm = ambientFog(p.xz);
   vec4 air = known ? textureLod(tAir, uvw, 0.0) : vec4(0.0, 0.0, 0.0, calm);
   vec4 wake = known ? textureLod(tWake, uvw, 0.0) : vec4(0.0);
+  wake.rg *= exp(-uDt * vec2(0.8, 2.5));
+  wake.r = mix(-0.9, wake.r + gather, outside);
   air.xyz = (air.xyz + (here - from) * uCell) * exp(-uDt * 0.35);
   air.a = mix(air.a, calm, 1.0 - exp(-uDt * 0.25)) * exp(-uDt * 0.4 * length(air.xyz));  // stirred fog mixes with clear air
-  wake *= exp(-uDt * vec4(4.0, 2.5, 4.0, 4.0));
 
-  // What the ships leave in the air.
+  // What the ships do to the fog. None of it is theirs: they only gather, clear and warm what is there.
   for (int k = 0; k < int(uCounts.x); k++) {
     if (!near[k]) continue;
     Ship s = uShips[k];
-    if (swept(s, 0.0, p, at, age)) {
-      vec2 o = at / vec2(2.3, 0.9);
-      air.a *= 1.0 - 0.85 * exp(-pow2(dot(o, o)));
-    }
     if (swept(s, WING, p, at, age)) {
-      // Vapour, and where on the wing it was born: the march draws it as a thin sheet from there.
-      vec3 back = (from - here) * uCell;
-      at += vec2(dot(back, s.right.xyz), dot(back, cross(s.right.xyz, s.forward.xyz)));
-      vec2 born = vec2(abs(at.x), at.y) - TIP;
-      float window = (1.0 - smoothstep(1.0, 2.2, born.x)) * (1.0 - smoothstep(1.0, 2.0, abs(born.y)));
-      wake.rba = mix(wake.rba, (at.x > 0.0 ? s.right.w : s.forward.w) * vec3(1.0, born), window);
+      vec2 tip = vec2(abs(at.x), at.y) - TIP;
+      wake.r = min(wake.r + 3.0 * (at.x > 0.0 ? s.right.w : s.forward.w) * exp(-dot(tip, tip) / 0.3), 4.0);
+    }
+    if (swept(s, STERN, p, at, age)) {  // the exhaust dries it up
+      vec2 o = (at - vec2(0.0, 0.5)) / vec2(2.3, 1.6);
+      wake.r = mix(wake.r, -1.0, min(1.0, 1.5 * exp(-pow2(dot(o, o)))) * min(1.0, 2.0 * s.step.w));
     }
     if (swept(s, TAIL, p, at, age)) {
       vec2 o = (at - vec2(0.0, 0.2)) / vec2(1.6, 0.6);

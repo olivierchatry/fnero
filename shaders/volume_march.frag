@@ -8,11 +8,11 @@
 // - Ground fog: tall billows over a dense base (the TS fog was a 1-unit blanket that ended with the
 //   fluid grid). In the box of air around the player the fluid (fog_fluid.h) carries the billows along;
 //   beyond it the same banks stand still.
-// - Wing vapour: what the wings leave in that box, drawn as thin sheets of threads that the air rolls up.
+// - Ships add nothing to the fog: they part it, gather it along their edges and clear it behind them.
 // The start offset changes every frame (interleaved gradient noise) so the resolve can average it.
 #include "post_common.glsl"
 
-#define MAX_VOLUME_LIGHTS 21
+#define MAX_VOLUME_LIGHTS 25
 #define HAZE_RANGE 170.0
 #define FOG_RANGE 420.0
 #define BEAM_LENGTH 80.0
@@ -29,8 +29,7 @@ FRAG_UBO(1) VolumeBlock {
   vec4 uSunDirTime;           // uSunDir, uTime
   vec4 uSunColorGround;       // uSunColor, uGroundFog
   vec4 uGroundFogColorHaze;   // uGroundFogColor, uVolumeHaze
-  vec4 uWakeColorCount;       // uWakeColor, uLightCount
-  vec4 uFogOrigin;            // low corner of the fluid's box
+  vec4 uFogOrigin;            // low corner of the fluid's box, uLightCount
   vec4 uWindBlock;            // uWindOffset
   vec4 uTargetFog;            // target height, uFogDensity, uHeightFog, uHeightFalloff
   vec4 uLightPos[MAX_VOLUME_LIGHTS];  // xyz, w = uLightCos
@@ -46,8 +45,7 @@ FRAG_UBO(1) VolumeBlock {
 #define uGroundFog uSunColorGround.w
 #define uGroundFogColor uGroundFogColorHaze.rgb
 #define uVolumeHaze uGroundFogColorHaze.w
-#define uWakeColor uWakeColorCount.rgb
-#define uLightCount int(uWakeColorCount.w)
+#define uLightCount int(uFogOrigin.w)
 #define uWindOffset uWindBlock.xy
 
 FRAG_TEX(0) sampler2D tDepth;
@@ -134,12 +132,6 @@ float inFluid(vec3 p, out vec3 uvw) {
   return smoothstep(0.4, 8.0, min(side.x, side.z)) * smoothstep(0.2, 1.4, side.y);
 }
 
-// tWake with the birth place unpacked: it is stored times the vapour, so that empty cells do not blend into it.
-vec4 wakeAt(vec3 uvw) {
-  vec4 w = textureLod(tWake, uvw, 0.0);
-  return vec4(w.rg, w.ba / max(w.r, 1e-4));
-}
-
 // Where the ray is between two heights.
 vec2 layer(float low, float high, float dy, float tEnd) {
   vec2 t = (vec2(low, high) - uCamPos.y) / (abs(dy) < 1e-4 ? 1e-4 : dy);
@@ -147,22 +139,6 @@ vec2 layer(float low, float high, float dy, float tEnd) {
 }
 
 vec3 billowAt(vec3 calm) { return vec3(calm.x - uWindOffset.x, calm.y * 1.2 - uTime * 0.4, calm.z - uWindOffset.y); }
-
-// A wing sheds its vapour as a thin sheet of threads, thickest at the tip. The air rolls it up from there.
-// now, last: wakeAt both ends of a short line of sight. The result is the mean density in between, with the
-// threads looked up where the line meets the sheet: steps far longer than the sheet is thick stay clean.
-float vapourOf(vec4 now, vec4 last, vec3 calm) {
-  const float THICK = 0.18;
-  last.ba = mix(now.ba, last.ba, smoothstep(0.0, 0.2, last.r / max(now.r, 1e-4)));  // clean air was not born anywhere
-  float a = clamp(last.a / THICK, -20.0, 20.0), b = clamp(now.a / THICK, -20.0, 20.0), d = b - a;
-  if (abs(d) < 0.05) d = 0.05, b = a + d;
-  float born = mix(last.b, now.b, clamp(-a / d, 0.0, 1.0));
-  float sheet = (tanh(b) - tanh(a)) / d * smoothstep(-1.7, 0.0, born) * (1.0 - smoothstep(0.0, 0.3, born));
-  if (now.r * sheet < 0.005) return 0.0;
-  float threads = 0.2 + 2.8 * smoothstep(0.35, 0.8, textureLod(tNoise, vec3(born * 0.45, calm.xz * 0.012), 0.0).r);
-  // A line that runs along the sheet meets many threads and sees their mean.
-  return now.r * sheet * mix(threads, 1.2, smoothstep(0.05, 0.4, abs(now.b - last.b) * min(1.0, 2.0 / abs(d))));
-}
 
 void main() {
   float depth = halfDepth(tDepth, ivec2(gl_FragCoord.xy));
@@ -186,7 +162,7 @@ void main() {
   int points = 0;
   for (int k = 0; k < uLightCount; k++) {
     if (uLightPos[k].w < -1.0) {
-      points = k + 1;  // machine exhausts come first
+      points = k + 1;  // machine exhausts and start signals come first
       continue;
     }
     vec2 span = coneSpan(uCamPos - uLightPos[k].xyz, uLightDir[k].xyz, uLightPos[k].w, BEAM_LENGTH, dir, sceneDist);
@@ -196,7 +172,6 @@ void main() {
   }
 
   float trans = 1.0, roll = 0.0, rolled = -1e4;
-  vec4 wake = vec4(0.0);
   vec3 inscat = vec3(0.0);
 
   bool nearFog = near.y - near.x > 0.1, farFog = far.y - far.x > 0.1;
@@ -209,8 +184,7 @@ void main() {
     // Drivers read the next corner far ahead: over the track deck the distant banks thin out, beside it they stay.
     float hitY = uCamPos.y + dir.y * sceneDist;
     float deck = smoothstep(-2.0, -0.5, hitY) * (1.0 - smoothstep(3.0, 6.0, hitY));
-    // Bright fog lights up its own folds; without this, daylight banks look like smoke. With so little shade,
-    // vapour has to be thinner to look like vapour.
+    // Bright fog lights up its own folds; without this, daylight banks look like smoke.
     float bright = smoothstep(0.15, 0.6, luminance(uGroundFogColor)), fold = mix(0.42, 0.85, bright);
     for (int i = 0; i < FOG_STEPS; i++) {
       bool first = i < nearSteps;
@@ -223,15 +197,12 @@ void main() {
 
       // Where was this air before anything stirred it, and how thick is the bank there?
       vec3 uvw, calm = p;
-      float fluid = inFluid(p, uvw), bank, vapour = 0.0;
-      vec4 last = wake;
-      wake = vec4(0.0);
+      float fluid = inFluid(p, uvw), bank, gather = 0.0;
       if (fluid > 0.0) {
         vec4 air = textureLod(tAir, uvw, 0.0);
         calm -= air.xyz * fluid;
         bank = fluid < 1.0 ? mix(ambientFog(calm.xz), air.a, fluid) : air.a;
-        wake = wakeAt(uvw);
-        if (wake.r > 0.0) vapour = vapourOf(wake, last, calm) * fluid;
+        gather = textureLod(tWake, uvw, 0.0).r * fluid;
       } else {
         bank = ambientFog(p.xz);
       }
@@ -244,7 +215,7 @@ void main() {
       vec3 b = billowAt(calm);
       if (t - rolled > 3.0) roll = textureLod(tNoise, vec3(b.x, uTime * 0.8, b.z) / 160.0, 0.0).r, rolled = t;
       float y = max(calm.y, 0.0), height = 0.7 + bank * bank * (0.8 + 3.4 * roll * roll);
-      if (y > height * 1.95 && vapour == 0.0) continue;  // clear air above the banks
+      if (y > height * 1.95) continue;  // clear air above the banks
       vec4 puffs = (textureLod(tNoise, b / 22.0, 0.0) - 0.5) * (1.0 - 0.9 * smoothstep(3.0, 20.0, stepLen));
       float fine = 1.0 - smoothstep(0.4, 2.0, stepLen), crest = 1.0 - y / height + puffs.r * 1.9;
       if (fine > 0.0 && crest > -0.4) puffs += (textureLod(tNoise, b.yzx / 5.3, 0.0).ragb - 0.5) * vec4(0.4, 1.0, 1.0, 1.0) * fine;  // slope back in xyz order
@@ -253,9 +224,7 @@ void main() {
       float ground = uGroundFog * pow(max(bank, 0.0), 1.25) * (0.3 * exp(-y / 0.7) * (1.0 - smoothstep(height * 0.8, height * 1.95, y)) + 0.6 * body) * edge;
 
       // Fog that hangs high thins out near the camera: the player must see the car.
-      float fogS = ground * horizonRelief * fade * mix(1.0, smoothstep(6.0, 18.0, t), smoothstep(0.8, 2.0, p.y));
-      float wakeS = vapour * mix(1.0, 0.5, bright) * (0.5 + smoothstep(-0.3, 0.3, puff)) * mix(0.65, 1.0, horizonRelief) * fade;
-      float sig = fogS + wakeS;
+      float sig = ground * (1.0 + gather) * horizonRelief * fade * mix(1.0, smoothstep(6.0, 18.0, t), smoothstep(0.8, 2.0, p.y));
       if (sig < 1e-4) continue;
 
       vec3 lights = vec3(0.0);
@@ -268,23 +237,14 @@ void main() {
       // Billows get a side lit by the key light and a dark one. The light bends with the air: look where
       // the air half a unit toward it comes from.
       vec3 toward = KEY_LIGHT * 0.5;
-      float litWake = 0.5;
-      if (calm != p) {
-        vec3 at = uvw + toward / FOG_BOX;
-        toward -= textureLod(tAir, at, 0.0).xyz * fluid - (p - calm);
-        if (vapour > 0.0) litWake = exp(-0.9 * vapourOf(wakeAt(at), wake, calm + toward));
-      }
-      float litFog = clamp(0.5 - dot(puffs.gba, toward) * 3.0, 0.0, 1.0);
+      if (calm != p) toward -= textureLod(tAir, uvw + toward / FOG_BOX, 0.0).xyz * fluid - (p - calm);
+      float lit = clamp(0.5 - dot(puffs.gba, toward) * 3.0, 0.0, 1.0);
       float open = exp(-max(height * (0.5 + puff + 0.5) - y, 0.0) * 0.4);  // 0 deep in a bank .. 1 at its crest
-      float lit = mix(litFog, litWake, wakeS / sig);
-      float shade = mix(fold, 1.3, open * (0.35 + 0.65 * lit));
+      float shade = mix(fold, 1.3, open * (0.35 + 0.65 * lit)) * (1.0 + 0.5 * clamp(gather, 0.0, 2.0));  // gathered fog catches more light
       vec3 sunLit = scatter * (0.2 + 0.8 * lit) * open + uSunColor * 0.3 * lit * open;
-      vec3 wakeCol = mix(uGroundFogColor * 1.5, uWakeColor * 1.3, 0.35 + 0.4 * clamp(wake.g, 0.0, 1.0));
-
-      vec3 src = fogS * (uGroundFogColor * shade + sunLit + lights * (0.3 + 0.4 * open))
-               + wakeS * (wakeCol * shade * 1.15 + sunLit * 0.75 + lights * (0.2 + 0.45 * lit));
+      vec3 src = uGroundFogColor * shade + sunLit + lights * (0.3 + 0.4 * open);
       float att = exp(-sig * stepLen);
-      inscat += trans * src * (1.0 - att) / sig * exp(-hazeOptical(dir.y, t));
+      inscat += trans * src * (1.0 - att) * exp(-hazeOptical(dir.y, t));
       trans *= att;
     }
   }

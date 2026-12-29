@@ -17,6 +17,7 @@
 #include "gfx/mesh.h"
 #include "gfx/pass.h"
 #include "gfx/resources.h"
+#include "render/start_gate.h"
 #include "rom/fzero_rom_parser.h"
 
 namespace fnero {
@@ -57,8 +58,8 @@ struct BuiltVoxelTrack {
   /** Animated emissive materials (dash plates, pit zones, energy rails) */
   struct {
     std::shared_ptr<gfx::StandardMaterial> dash, pit, railGlow;
-    std::vector<std::shared_ptr<gfx::StandardMaterial>> countdownLights;
   } emissiveMaterials;
+  StartGate startGate;
   /** Active 3D voxel land mines keyed by (ty * 1024 + tx): index into `mineVisible` (THREE.Group.visible) */
   std::unordered_map<int32_t, int32_t> mineObjects;
   std::vector<bool> mineVisible;
@@ -82,7 +83,7 @@ struct BuiltVoxelTrack {
  * Build the complete elevated 3D voxel track mesh directly from the decoded SNES ROM track.
  * Uses 8x8 voxels per Mode 7 tile (Task 12; the TS uses 2x2) with hidden-face culling, directional AO,
  * 3D stepped jump ramps, raised glowing energy guardrails, recessed pit lanes, bumpy dirt,
- * glossy ice, support pylons, start/finish gantry, and interactive 3D voxel mines.
+ * glossy ice, support pylons, start gate, and interactive 3D voxel mines.
  */
 BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track);
 

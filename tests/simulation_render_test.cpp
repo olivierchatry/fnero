@@ -68,6 +68,17 @@ TEST_CASE("builds all 4 hero voxel hovercrafts and 4 AI hovercars cleanly") {
 
     auto ai = buildVoxelHovercraft(rom, m, m == 3);
     CHECK(ai->flames().size() == 2);
+
+    // The air flows over the cockpit, not over a tail fin or a rear wing.
+    for (int palette : {m, 4 + m}) {
+      const Hull& hull = machineHull(rom, palette);
+      const glm::dvec4 cockpit = cockpitOf(hull) / double(hull.grid.width);
+      CHECK(cockpit.x == doctest::Approx(palette < 4 ? 0.26 : 0.15).epsilon(0.15));
+      CHECK(cockpit.y > 0.35);
+      CHECK(cockpit.z > 0.3);
+      CHECK(cockpit.w < 0);
+      CHECK(cockpit.w > -0.25);
+    }
   }
 }
 
@@ -155,10 +166,36 @@ TEST_CASE("a BuiltVoxelTrack that was already uploaded is refused") {
   CHECK_THROWS_AS(VoxelTrackRenderer(closed, other), std::logic_error);
 }
 
-// Gemini final review, finding 14: the Scale2x bevel must not pull transparent air into a convex
-// corner of a painted panel (that corner then took the fallback paint). Pinned cell digests of the
-// fine hulls after the fix; before it, Blue Falcon x2 hashed d1fe8fb793f493d9 and Fire Stingray x2
-// d0574f06f8466627 (same solid counts, recoloured corners). Re-pin only for an intended hull change.
+TEST_CASE("the fine Falcon tail sits back from the jets and the Stingray cockpit curves into the deck") {
+  const auto& rom = simRenderRom();
+  const Hull falcon = machineHullFine(rom, 4);
+  const auto& grid = falcon.grid;
+  int tail = 0;
+  for (int y = 0; y < grid.height; y++)
+    for (int z = tail; z < grid.depth; z++)
+      if (falcon.cells[(y * grid.depth + z) * grid.width + grid.width / 2]) tail = z + 1;
+  REQUIRE(falcon.jets.size() == 4);
+  CHECK(tail > grid.depth * 3 / 4);
+  for (const Jet& jet : falcon.jets) CHECK(tail + jet.radius < grid.depth / 2.0 + jet.z);
+
+  const Hull stingray = machineHullFine(rom, 7);
+  const auto& g = stingray.grid;
+  const auto top = [&](int x, int z) {
+    int y = g.height;
+    while (y && !stingray.cells[((y - 1) * g.depth + z) * g.width + g.width / 2 + x]) y--;
+    return y;
+  };
+  // The old roof stayed level across the cockpit and ended in a vertical step.
+  const int crest = g.depth * 2 / 5;
+  CHECK(top(0, crest) > top(g.width / 10, crest));
+  CHECK(top(0, crest) > top(0, g.depth * 3 / 5));
+  for (int x = 1; x < g.width / 5; x++)
+    CHECK(std::abs(top(x, crest) - top(x - 1, crest)) <= 2);
+}
+
+// Pin the fine sculpts, including the recessed Falcon tail and rounded Stingray.
+// Scale2x must keep convex colour corners instead of pulling transparent air
+// into the panel. Re-pin only for an intended hull change.
 TEST_CASE("fine hull bevels keep convex panel corners in their own colour") {
   const FZeroRomData& rom = simRenderRom();
   auto digest = [&](int machine) {
@@ -167,6 +204,6 @@ TEST_CASE("fine hull bevels keep convex panel corners in their own colour") {
     for (uint32_t c : h.cells) hash = (hash ^ c) * 1099511628211ull;
     return hash;
   };
-  CHECK(digest(0) == 0xc891d64995e3a659ull);
-  CHECK(digest(3) == 0x02b1fb8ec462f827ull);
+  CHECK(digest(0) == 0x4f9b254322ace13full);
+  CHECK(digest(3) == 0x2566ddf3071ddf23ull);
 }

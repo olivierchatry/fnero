@@ -35,14 +35,8 @@ void main() {
     vec3 to = p - s.pos.xyz;
     if (dot(to, to) > 100.0) continue;
     vec3 up = cross(s.right.xyz, s.forward.xyz);
-    float speed = s.pos.w, age;
+    float age;
     vec2 at;
-    // The nose parts the fog: out to both sides and over the hull.
-    if (swept(s, NOSE, p, at, age)) {
-      vec2 o = at / vec2(2.6, 1.2);
-      vec2 out2 = normalize(vec2(at.x, max(at.y, -0.2) + 0.5));
-      v += (s.right.xyz * out2.x + up * out2.y) * speed * 0.3 * exp(-dot(o, o));
-    }
     // Air slips from under each wing to its top around the tip and keeps turning behind it.
     if (swept(s, WING, p, at, age)) {
       for (float side = -1.0; side <= 1.0; side += 2.0) {

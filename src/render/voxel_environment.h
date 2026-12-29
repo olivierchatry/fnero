@@ -43,8 +43,6 @@ struct VenueAtmosphere {
   /** Extinction per unit of the fluid-simulated ground fog slab (0 disables). */
   float groundFog;
   glm::vec3 groundFogColor;
-  /** Rim tint for churned ship wake vortices / mist. */
-  glm::vec3 wakeColor;
   /** Thin everywhere-haze that makes floodlight cones visible in the raymarch. */
   float volumeHaze;
   /** Fast wind-driven fog: the temporal resolve trusts history less to avoid trailing. */

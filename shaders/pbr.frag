@@ -12,7 +12,7 @@ layout(location = 3) in vec2 vUv;
 layout(location = 0) out vec4 outColor;
 
 #define MAX_POINT_LIGHTS 4
-#define MAX_SPOT_LIGHTS 4
+#define MAX_SPOT_LIGHTS 5
 
 CAMERA_BLOCK(FRAG_UBO);
 
@@ -22,7 +22,7 @@ FRAG_UBO(1) MaterialBlock {
   vec4 emissive;       // rgb = emissive * emissiveIntensity
   vec4 pbr;            // roughness, metalness, clearcoat, clearcoatRoughness
   vec4 flags;          // envMapIntensity, useMap (2: deck lookup), useEmissiveMap, transparent
-  vec4 flags2;         // side (0 front, 1 back, 2 double), receiveShadow
+  vec4 flags2;         // side (0 front, 1 back, 2 double), receiveShadow, facetSize (voxel hulls)
 };
 
 // Mirrors gfx::LightUniforms
@@ -255,13 +255,30 @@ void main() {
   vec3 totalEmissiveRadiance = emissive.rgb;
   if (flags.y > 1.5) diffuseColor.rgb *= deckColor();
   else if (flags.y > 0.5) diffuseColor *= texture(map, vUv);  // map_fragment (sRGB textures decode in hardware)
-  diffuseColor *= vColor;                                  // color_fragment (vertex and/or instance color)
+  // Voxel hull (StandardMaterial::facetSize): vNormal is smooth, vColor = paint * face shade, a = shade.
+  // Flat faces while a voxel covers 8+ pixels; under 3 the steps blend to the smooth hull, as an
+  // average of the faces would look, instead of aliasing into moire.
+  float facet = 1.0;
+  vec3 facetNormal = vec3(0.0);
+  vec4 vertexColor = vColor;
+  if (flags2.z > 0.0) {
+    vec3 dx = dFdx(vWorldPosition), dy = dFdy(vWorldPosition);
+    facetNormal = normalize(cross(dx, dy));
+    facetNormal *= dot(facetNormal, vNormal) < 0.0 ? -1.0 : 1.0;
+    facet = smoothstep(3.0, 8.0, flags2.z / max(min(length(dx), length(dy)), 1e-6));
+    vec3 n = normalize(vNormal);
+    float smoothShade = mix(0.88, n.y > 0.0 ? 1.0 : 0.65, n.y * n.y);  // hullGeometry's face shades
+    vertexColor.rgb = mix(vColor.rgb / max(vColor.a, 0.01) * smoothShade, vColor.rgb, facet);
+    vertexColor.a = 1.0;
+  }
+  diffuseColor *= vertexColor;                             // color_fragment (vertex and/or instance color)
   float roughnessFactor = pbr.x;
   float metalnessFactor = pbr.y;
 
   // normal_fragment_begin
   float faceDirection = gl_FrontFacing ? 1.0 : -1.0;
   vec3 normal = normalize(vNormal);
+  if (flags2.z > 0.0) normal = normalize(mix(normal, facetNormal, facet));
   if (flags2.x > 1.5) normal *= faceDirection;   // DoubleSide
   else if (flags2.x > 0.5) normal = -normal;      // BackSide (FLIP_SIDED)
   vec3 nonPerturbedNormal = normal;

@@ -334,6 +334,27 @@ TEST_CASE("keeps impact particles beside a machine at race speed") {
   }
 }
 
+TEST_CASE("impact particles: grinding sparks trail behind the contact and thin out before they turn dark") {
+  const double speed = 112;
+  VoxelParticleSystem particles;
+  particles.emitGrind(0, 0.5, 0, 200, {speed, 0});
+  const glm::dvec3 eye(0, 5, 0);
+  for (int frame = 1; frame <= 60; frame++) {
+    particles.update(0.02, {speed, 0}, eye);
+    for (int i = 0; i < MAX_PARTICLES; i++) {
+      const glm::mat4 m = particles.getMatrixAt(i);
+      if (glm::length(glm::vec3(m[0])) == 0) continue;
+      REQUIRE(std::isfinite(glm::dot(m[0], m[0]) + glm::dot(m[1], m[1]) + glm::dot(m[2], m[2]) + glm::dot(m[3], m[3])));
+      CHECK(m[3].y > 0);
+      // Behind the hull, but for the stars they burst into.
+      CHECK(m[3].x < speed * frame * 0.02 + 4);
+      CHECK(particles.instanceColor[size_t(i)].r > 0.8);
+      CHECK(glm::distance(glm::dvec3(m[3]), eye) > 2);  // none in the face
+    }
+  }
+  for (const glm::mat4& m : particles.instanceMatrix) CHECK(glm::length(glm::vec3(m[2])) == 0);  // all gone after 1.2 s
+}
+
 TEST_CASE("keeps jet trails unbroken when paused, on fast displays and after a respawn") {
   Object3D root, body;
   const std::vector<Jet> jets{{-4, 0, 0, 5}, {4, 0, 0, 9}};

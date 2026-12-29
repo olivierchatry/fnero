@@ -12,10 +12,11 @@ layout(local_size_x = 8, local_size_y = 4, local_size_z = 8) in;
 #define MAX_SHIPS 8
 #define MAX_BLASTS 8
 struct Ship {
-  vec4 pos;      // hull centre, speed (units/s)
+  vec4 pos;      // hull centre
   vec4 step;     // moved through the air since the last step, exhaust thrust 0..2.4
   vec4 right;    // hull axis, load of the right wing 0..1.5
   vec4 forward;  // hull axis, load of the left wing
+  vec4 cockpit;  // half width, height, where it begins and ends (units ahead of the hull centre)
 };
 struct Blast {
   vec4 pos;      // centre, radius
@@ -77,5 +78,5 @@ bool swept(Ship s, float behind, vec3 p, out vec2 at, out float age) {
   at = vec2(dot(d, s.right.xyz), dot(d, cross(s.right.xyz, s.forward.xyz)));
   return true;
 }
-const float NOSE = -2.5, WING = 0.9, TAIL = 5.0;  // cross-sections, units behind the hull centre
+const float NOSE = -2.5, WING = 0.9, STERN = 3.4, TAIL = 5.0;  // cross-sections, units behind the hull centre
 const vec2 TIP = vec2(2.4, 0.45);                 // wingtip in its cross-section

@@ -76,11 +76,15 @@ void FZeroAudioEngine::Output::render(std::span<float> interleaved) {
       }
       player.message(packet.message);
       if (packet.cancelRelease) releaseFrames = -1;
-      if (packet.menuRelease) releaseFrames = releaseDelay;
+      if (packet.menuRelease) {  // the cartridge holds its pause click for 4 PAL frames, 80 ms
+        const int32_t port0 = packet.message.ports[0];
+        releaseFrames = port0 & 0x30 ? releaseDelay * 2 : releaseDelay;
+        releaseSong = port0 & 0x0f;
+      }
       head.store(at + 1, std::memory_order_release);
     }
     if (releaseFrames == 0 && holdFrames == 0) {
-      player.message({AudioMessage::Type::ports, nullptr, {4, 0, 0, 0}});
+      player.message({AudioMessage::Type::ports, nullptr, {releaseSong, 0, 0, 0}});
       releaseFrames = -1;
       holdFrames = holdDelay;
     }
@@ -180,10 +184,11 @@ bool FZeroAudioEngine::toggleMute() {
   return muted;
 }
 
-void FZeroAudioEngine::load(std::span<const uint8_t> rom, const TrackMetadata* track) {
+void FZeroAudioEngine::load(std::span<const uint8_t> rom, const TrackMetadata* track, Ports ports) {
   pending.clear();
   race = RaceSound();
-  previous = track ? Ports{1, 1, 0, 0} : Ports{4, 0, 0, 0};
+  previous = ports;
+  clickTicks = 0;
   try {
     auto program = std::make_shared<const SoundProgram>(readSoundProgram(rom, track));
     post({{AudioMessage::Type::load, std::move(program), previous}, false, true});
@@ -195,23 +200,36 @@ void FZeroAudioEngine::load(std::span<const uint8_t> rom, const TrackMetadata* t
   }
 }
 
-void FZeroAudioEngine::menuSelect() {
-  unlock();
-  post({{AudioMessage::Type::ports, nullptr, {4, 0x40, 0, 0}}, true});
+void FZeroAudioEngine::click(int32_t port0, int32_t port1) {
+  const int32_t song = previous[0] & 0x0f;  // another number here would start that song over
+  post({{AudioMessage::Type::ports, nullptr, {song | port0, port1, 0, 0}}, true});
+  previous = {song, 0, 0, 0};  // what the release leaves; the race sends its engine again after a pause
 }
 
-void FZeroAudioEngine::pause(bool paused) {
-  post({{AudioMessage::Type::pause, nullptr, {}, paused}});
+void FZeroAudioEngine::menuSelect() {
+  unlock();
+  click(0, 0x40);
+}
+
+void FZeroAudioEngine::pause() { click(0x30, 0); }
+
+void FZeroAudioEngine::giveUp(double sec) {  // the cartridge's 4, 25 and 4 PAL frames
+  const int32_t song = previous[0] & 0x0f;
+  write({sec < 0.08 ? song | 0xb0 : sec < 0.58 ? song | 0x80 : sec < 0.66 ? 0x80 : 5, 0, 0, 0});
+}
+
+void FZeroAudioEngine::write(const Ports& ports) {
+  if (ports == previous) return;
+  post({{AudioMessage::Type::ports, nullptr, ports}, false, true});  // no late click release over it
+  previous = ports;
 }
 
 void FZeroAudioEngine::update(const RaceSession& session, const std::vector<RaceEvent>& events, bool gas) {
   pump();
   if (session.paused) return;
-  const Ports ports = race.frame(session, events, gas);
-  if (ports != previous) {
-    post({{AudioMessage::Type::ports, nullptr, ports}});
-    previous = ports;
-  }
+  Ports ports = race.frame(session, events, gas);
+  if (clickTicks > 0) ports[0] |= 0x30, clickTicks--;
+  write(ports);
 }
 
 double FZeroAudioEngine::outputRms() const {

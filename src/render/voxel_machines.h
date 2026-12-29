@@ -57,6 +57,7 @@ struct VoxelHovercraftRig {
   gfx::BasicMaterial shadowMat;
   glm::dvec3 primaryColor{1.0};  // new THREE.Color(paint), linear
   uint32_t primaryHex = 0;       // primaryColor.getHex()
+  glm::vec4 cockpit{0.0f};       // cockpitOf(), world units
   int32_t model = -1;            // root.userData.model, free for the scene
 
   // Task 12 (C++ only): hull.geometry and the rudders' geometries are meshed from machineHullFine()
@@ -83,6 +84,10 @@ struct VoxelHovercraftRig {
 
   std::unique_ptr<VoxelHovercraftGpu> gpu;
 };
+
+// The cockpit that stands out of the hull, for the air that flows over it (FogShip::cockpit): half its
+// width, its height, and where it begins and ends ahead of the hull's centre. In hull voxels.
+glm::dvec4 cockpitOf(const Hull& hull);
 
 // x, y, z strides in the sculpting grid. Each face is wound outwards.
 gfx::Geometry hullGeometry(const HullPart& part);

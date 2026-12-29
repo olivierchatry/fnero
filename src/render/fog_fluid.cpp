@@ -29,7 +29,7 @@ constexpr double MAX_STEP = 0.01;        // s; in longer steps a wake turns too 
 struct FogFluid::Uniforms {
   glm::vec4 originCell, shiftDt, wind, ground, counts;
   struct {
-    glm::vec4 pos, step, right, forward;
+    glm::vec4 pos, step, right, forward, cockpit;
   } ships[MAX_SHIPS];
   struct {
     glm::vec4 pos, force;
@@ -121,8 +121,8 @@ void FogFluid::substep(double dt, float at, float part, const glm::dvec3& focus,
   const glm::vec3 blown(float(wind.x * dt), 0, float(wind.y * dt));
   for (int i = 0; i < nShips; i++) {
     const FogShip& s = ships[size_t(i)];
-    u.ships[i] = {glm::vec4(s.pos - s.moved * (1 - at), s.speed), glm::vec4(s.moved * part - blown, s.thrust), glm::vec4(s.right, s.loadRight),
-                  glm::vec4(s.forward, s.loadLeft)};
+    u.ships[i] = {glm::vec4(s.pos - s.moved * (1 - at), 0), glm::vec4(s.moved * part - blown, s.thrust), glm::vec4(s.right, s.loadRight),
+                  glm::vec4(s.forward, s.loadLeft), s.cockpit};
   }
   for (int i = 0; i < nBlasts; i++)
     u.blasts[i] = {glm::vec4(blasts[size_t(i)].pos, blasts[size_t(i)].radius),

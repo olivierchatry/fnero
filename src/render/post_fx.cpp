@@ -29,7 +29,7 @@ struct AtmosphereBlock {
 // shaders/volume_march.frag VolumeBlock
 struct VolumeBlock {
   glm::mat4 uInvProj, uCamWorld;
-  glm::vec4 uCamPosFrame, uSunDirTime, uSunColorGround, uGroundFogColorHaze, uWakeColorCount, uFogOrigin,
+  glm::vec4 uCamPosFrame, uSunDirTime, uSunColorGround, uGroundFogColorHaze, uFogOrigin,
       uWindBlock, uTargetFog;
   glm::vec4 uLightPos[MAX_VOLUME_LIGHTS], uLightDir[MAX_VOLUME_LIGHTS], uLightCol[MAX_VOLUME_LIGHTS];
   glm::vec4 uSkullEye, uSkullDirection;
@@ -169,8 +169,7 @@ void PostFx::render(const FrameFx& fx, SDL_GPUTexture* output, uint32_t width, u
     v.uSunColorGround = glm::vec4(sunColor_, atm_.groundFog);
     v.uGroundFogColorHaze = glm::vec4(atm_.groundFogColor, atm_.volumeHaze);
     const int n = std::min<int>(MAX_VOLUME_LIGHTS, int(fx.lights.size()));
-    v.uWakeColorCount = glm::vec4(atm_.wakeColor, float(n));
-    v.uFogOrigin = glm::vec4(fx.fog->origin, 0);
+    v.uFogOrigin = glm::vec4(fx.fog->origin, float(n));
     v.uWindBlock = glm::vec4(fx.fog->windOffset, 0, 0);
     v.uTargetFog = glm::vec4(float(raw_.height()), atm_.fogDensity, atm_.heightFog, atm_.heightFalloff);
     v.uSkullEye = glm::vec4(fx.skullBeam.origin, 0);
@@ -243,7 +242,7 @@ void PostFx::render(const FrameFx& fx, SDL_GPUTexture* output, uint32_t width, u
   {
     gfx::Pass pass(dev_, scene_.color.get(), w, h);
     pass.bind(lens_);
-    pass.fragmentUniforms(1, glm::vec4(float(fx.timeSec), atm_.haze, lensBoost_, 0));
+    pass.fragmentUniforms(1, glm::vec4(float(fx.timeSec), atm_.haze, lensBoost_, float(fx.loss)));
     pass.fragmentTextures({{&fx_.color, linear}});
     pass.drawFullscreen();
   }

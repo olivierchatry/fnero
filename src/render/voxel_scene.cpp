@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <numeric>
 
 #include <glm/gtc/quaternion.hpp>
 
@@ -65,7 +66,8 @@ FZeroVoxelScene::FZeroVoxelScene(gfx::Device& dev, uint32_t width, uint32_t heig
       postFx_(dev, camera, dev.swapchainFormat),
       envMap_(dev),
       output_(dev, {std::max<uint32_t>(1, width), std::max<uint32_t>(1, height), dev.swapchainFormat, false}),
-      machines_(dev, postFx_.sceneTarget()) {
+      machines_(dev, postFx_.sceneTarget()),
+      gateMirror_(dev, postFx_.sceneTarget()) {
   lights_.hemisphere = gfx::HemisphereLight{gfx::hexColor(0xaad4ff), gfx::hexColor(0x555882), 0.35f};  // IBL supplies most ambient
   lights_.directional = gfx::DirectionalLight{gfx::hexColor(0xfff4df), 1.55f};
   for (VolumeLight& l : volumeLights_) {
@@ -104,6 +106,10 @@ void FZeroVoxelScene::loadRaceSession(RaceSession& session) {
   currentEnv_ = buildVenueEnvironment(dev_, *session.track);
   racerRigs_.resize(session.racers.size());
 
+  const Hull& hull = machineHull(*session.rom, session.player->paletteIndex);
+  wreck_ = std::make_unique<Wreck>(breakHull(hull, ROM_MACHINE_WIDTH / hull.grid.width));
+  wreckRenderer_ = WreckRenderer(dev_, wreck_->parts());
+
   const VenueEnvironment& env = *currentEnv_;
   // scene.background = env.skyColor (the scene pass clear); scene.fog = null (PostFx does fog).
   lights_.directional->color = env.sunColor;
@@ -140,29 +146,24 @@ void FZeroVoxelScene::processEvents(const RaceSession& session, const std::vecto
     const RacerState& racer = session.racers[size_t(ev.racerId)];
     const double perSec = session.tickRateHz * WORLD_SCALE;
     const Carry carry{racer.vx * perSec, racer.vy * perSec};
-    // Rail events report the hull centre; the contact is at its edge on the rail's side.
-    const double track = fzeroAngleToRadians(racer.trackTangentAngle);
-    const double reach = ev.side.value_or(0) * ROM_MACHINE_WIDTH * 0.5;
-    const double railX = wx + std::cos(track) * reach;
-    const double railZ = wz + std::sin(track) * reach;
-    // The rail stops the sideways motion, so its sparks run along the track. They lose
-    // more speed than the hull does, which trails them back past the contact side.
-    const double along = (carry.x * std::sin(track) - carry.z * std::cos(track)) * 0.75;
-    const Carry railCarry{along * std::sin(track), -along * std::cos(track)};
     const bool isPlayer = ev.racerId == session.player->id;
 
     switch (ev.type) {
       case RaceEventType::rail_scrape:
-        particles_.emitSparks(railX, wy + 1.2, railZ, 14, railCarry, 0.8);
+        railRub_.heat = std::max(railRub_.heat, 1.0), railRub_.side = ev.side.value_or(1);  // sparks: updateRubs()
         if (isPlayer) camShake_ = std::max(camShake_, 0.45);
         break;
       case RaceEventType::wall_slam:
-        particles_.emitSparks(railX, wy + 1.2, railZ, 45, railCarry, 1.4);
-        blasts_.push_back({glm::vec3(glm::dvec3(railX, wy + 0.8, railZ)), 1.5f, 40, 0.3f});
+        railRub_.heat = 1.6, railRub_.burst = 130, railRub_.side = ev.side.value_or(1);
+        blasts_.push_back({glm::vec3(glm::dvec3(wx, wy + 0.8, wz)), 1.5f, 40, 0.3f});
         if (isPlayer) camShake_ = std::max(camShake_, 1.4);
         break;
       case RaceEventType::car_bump:
-        particles_.emitSparks(wx, wy + 1.2, wz, 32, carry, 1.2);  // midway between the hulls
+        rivalRub_.heat = 1.3, rivalRub_.burst = 110, rivalRub_.rival = nullptr;
+        for (const RacerState& r : session.racers) {  // the event lies midway between the hulls
+          const auto off = [&](const RacerState& o) { return std::hypot(2 * ev.x - racer.x - o.x, 2 * ev.y - racer.y - o.y); };
+          if (r.id != racer.id && !r.aiPending && (!rivalRub_.rival || off(r) < off(*rivalRub_.rival))) rivalRub_.rival = &r;
+        }
         blasts_.push_back({glm::vec3(glm::dvec3(wx, wy + 0.8, wz)), 1.5f, 40, 0.3f});
         if (isPlayer) camShake_ = std::max(camShake_, 1.0);
         break;
@@ -177,15 +178,10 @@ void FZeroVoxelScene::processEvents(const RaceSession& session, const std::vecto
         break;
       }
       case RaceEventType::machine_explode:
-      case RaceEventType::fall_void: {
-        const VoxelHovercraftRig* rig =
-            size_t(ev.racerId) < racerRigs_.size() ? racerRigs_[size_t(ev.racerId)].rig.get() : nullptr;
-        const uint32_t hexColor = rig ? rig->primaryHex : 0x33aaff;
-        particles_.emitExplosion(wx, wy + 0.8, wz, hexColor, 130, carry);
-        blasts_.push_back({glm::vec3(glm::dvec3(wx, wy + 0.8, wz)), 3.5f, 120, 3});
-        if (isPlayer) camShake_ = std::max(camShake_, 2.8);
+      case RaceEventType::fall_void:  // the machine itself breaks up below: Wreck
+        blasts_.push_back({glm::vec3(glm::dvec3(wx, wy + 0.8, wz)), 4, 150, 3});
+        if (isPlayer) camShake_ = std::max(camShake_, 4.5);
         break;
-      }
       case RaceEventType::pit_heal: particles_.emitPitHeal(wx, wy, wz, carry); break;
       case RaceEventType::land_hard:
         particles_.emitSparks(wx, 0.2, wz, 24, carry, 1.2);
@@ -206,6 +202,60 @@ void FZeroVoxelScene::processEvents(const RaceSession& session, const std::vecto
   }
 }
 
+void FZeroVoxelScene::updateRubs(const RaceSession& session, const RacePoseFrame& poses, double dtSec) {
+  const RacerState& player = *session.player;
+  const RacePose pose = poses[size_t(player.id)];
+  const double perSec = session.tickRateHz * WORLD_SCALE;
+  const Carry carry{player.vx * perSec, player.vy * perSec};
+  const double height = std::max(0.0, pose.z * WORLD_SCALE * JUMP_SCALE);
+  if (player.exploded || hidePlayer) railRub_ = rivalRub_ = {};
+
+  const auto rub = [&](Rub& r, bool touching, const Carry& carry, double intensity) {
+    if (r.heat <= 0 || dtSec <= 0) return;
+    if (r.burst) particles_.emitSparks(r.at.x, r.at.y, r.at.z, r.burst, carry, intensity);
+    r.burst = 0;
+    r.debt += dtSec * 520 * std::min(r.heat, 1.3) * std::min(1.0, player.speed / double(0x0700));
+    const int count = int(r.debt);
+    r.debt -= count;
+    particles_.emitGrind(r.at.x, r.at.y, r.at.z, count, carry, intensity);
+    r.heat *= std::exp(-dtSec / (touching ? 0.3 : 0.06));
+    if (r.heat < 0.04) r = {};
+  };
+
+  if (railRub_.heat > 0) {
+    // The race looks at the hull's centre; the rail runs somewhere under its width. Sparks fly from its lip,
+    // or from the hull's edge: a few other tiles scrape as well.
+    const double track = fzeroAngleToRadians(player.trackTangentAngle), half = ROM_MACHINE_WIDTH * 0.5 / WORLD_SCALE;
+    const auto under = [&](double d) { return glm::dvec2(pose.x, pose.y) + glm::dvec2(std::cos(track), std::sin(track)) * (railRub_.side * d); };
+    double d = -half;
+    for (; d < half; d++) {
+      const SurfaceType s = sampleTrackSurface(*session.track, session.detonatedMines, under(d).x, under(d).y).surface;
+      if (s == SurfaceType::rail_inner || s == SurfaceType::rail_outer) break;
+    }
+    const bool touching = d < half && !player.airborne;
+    const glm::dvec2 lip = under(std::min(d, half)) * WORLD_SCALE;
+    railRub_.at = {lip.x, height + 0.45, lip.y};
+    const double along = carry.x * std::sin(track) - carry.z * std::cos(track);  // the rail stops the rest
+    rub(railRub_, touching, {along * std::sin(track), -along * std::cos(track)}, 1);
+  }
+  if (rivalRub_.heat > 0 && rivalRub_.rival) {
+    const RacerState& other = *rivalRub_.rival;
+    const RacePose there = poses[size_t(other.id)];
+    const glm::dvec2 between = (glm::dvec2(pose.x, pose.y) + glm::dvec2(there.x, there.y)) * 0.5 * WORLD_SCALE;
+    const double apart = std::hypot(pose.x - there.x, pose.y - there.y) * WORLD_SCALE;
+    rivalRub_.at = {between.x, height + 0.9, between.y};
+    if (rivalRub_.burst)  // and a little paint of both
+      for (const RacerState* r : {&player, &other})
+        if (const auto& rig = racerRigs_[size_t(r->id)].rig)
+          for (int i = 0; i < 9; i++) {
+            const double a = random01(random_) * 2 * PI, out = 2 + random01(random_) * 7, up = 3 + random01(random_) * 7;
+            particles_.spawn(between.x, height + 1, between.y, carry.x * 0.95 + std::cos(a) * out, up, carry.z * 0.95 + std::sin(a) * out,
+                             rig->primaryHex, 0.1 + random01(random_) * 0.12, 0.5 + random01(random_) * 0.4, -22, 1.2);
+          }
+    rub(rivalRub_, !other.exploded && !other.aiPending && apart < ROM_MACHINE_WIDTH * 1.3, carry, 0.85);
+  }
+}
+
 void FZeroVoxelScene::beforeTick() { poses_->beforeTick(); }
 
 void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEvent>& events, double dtSec,
@@ -213,7 +263,7 @@ void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEv
   elapsedSec_ += dtSec;
   processEvents(session, events);
 
-  // 1. Animate track emissive materials & gantry countdown signal lights
+  // 1. Animate track emissive materials & the start signals
   if (currentTrackMesh_) {
     // HDR (>1) emissive so plates & energy rails bloom.
     auto& em = currentTrackMesh_->emissiveMaterials;
@@ -222,28 +272,7 @@ void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEv
     em.pit->emissiveIntensity = float(1.1 + std::sin(elapsedSec_ * 6.5) * 0.6);
     em.railGlow->emissiveIntensity = float(1.6 + std::sin(elapsedSec_ * 4.0) * 0.35);
 
-    // Update Start/Finish gantry 4 signal lights (3 = red, 2 = 2 reds, 1 = 3 yellows, GO = 4 greens!)
-    for (size_t i = 0; i < em.countdownLights.size(); i++) {
-      gfx::StandardMaterial& l = *em.countdownLights[i];
-      if (!session.raceStarted) {
-        const bool lit = (session.countdownPhase == 3 && i == 0) || (session.countdownPhase == 2 && i <= 1) ||
-                         (session.countdownPhase == 1 && i <= 2);
-        if (lit) {
-          const uint32_t col = session.countdownPhase == 1 ? 0xffcc00 : 0xff2222;
-          l.color = gfx::hexColor(col);
-          l.emissive = gfx::hexColor(col);
-          l.emissiveIntensity = 5.0f;
-        } else {
-          l.color = gfx::hexColor(0x2a2f3a);
-          l.emissive = gfx::hexColor(0x000000);
-          l.emissiveIntensity = 0;
-        }
-      } else {
-        l.color = gfx::hexColor(0x22ff66);
-        l.emissive = gfx::hexColor(0x11ee55);
-        l.emissiveIntensity = 4.0f;
-      }
-    }
+    updateStartGate(currentTrackMesh_->startGate, session, dtSec);
   }
 
   // 2. Update every 3D voxel hovercraft rig
@@ -274,11 +303,7 @@ void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEv
     VoxelHovercraftRig& rig = *slot.rig;
     rig.pinFine = r.isPlayer;  // Task 12: the player's own machine never drops to the coarse hull
 
-    if (r.exploded) {
-      rig.root.visible = r.fellOut && r.explodeTimer < 40;
-    } else {
-      rig.root.visible = !(r.isPlayer && (cameraMode == CameraMode::cockpit || hidePlayer));
-    }
+    rig.root.visible = !r.exploded && !(r.isPlayer && (cameraMode == CameraMode::cockpit || hidePlayer));
 
     const RacePose pose = poses[size_t(r.id)];
     const double wx = pose.x * WORLD_SCALE;
@@ -317,9 +342,14 @@ void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEv
     // Fly it through the fog fluid. A jump (respawn, recycled rival) pushes no air on the way.
     const glm::dmat3 axes(rig.body.matrixWorld);
     const glm::dvec3 centre(rig.body.matrixWorld[3]);
+    if (r.isPlayer) {
+      if (!r.exploded || hidePlayer) wreck_->clear();
+      else if (!wreck_->active()) wreck_->start(rig.hull.matrixWorld, rig.engineColor());
+    }
     const glm::dvec3 moved = slot.flown ? centre - *slot.flown : glm::dvec3(0.0);
     slot.flown = centre;
-    if (r.exploded) slot.flown.reset();
+    // The hidden title-screen player pushes no air either, or the fog parts around nothing.
+    if (r.exploded || (r.isPlayer && hidePlayer)) slot.flown.reset();
     else {
       // Wings bite harder in a turn, the lower one most.
       const double lift = std::clamp(pose.speed / 0x0900 * 1.6 - 0.4, 0.0, 1.0) * (isSuperBoost ? 1.3 : 1.0);
@@ -327,13 +357,12 @@ void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEv
       const auto load = [&](double side) { return float(lift * (0.6 + 0.6 * turn + 0.5 * side * pose.visualRoll)); };
       fogShips_.push_back({glm::vec3(centre), glm::vec3(glm::normalize(axes[0])), glm::vec3(-glm::normalize(axes[2])),
                            glm::length(moved) < 25 ? glm::vec3(moved) : glm::vec3(0.0f),
-                           float(std::hypot(r.vx, r.vy) * WORLD_SCALE * session.tickRateHz),
-                           float(speedFrac + (isSuperBoost ? 0.8 : 0)), load(-1), load(1)});
+                           float(speedFrac + (isSuperBoost ? 0.8 : 0)), load(-1), load(1), rig.cockpit});
     }
   }
 
   // Gravel thrown up while the player grinds over rough ground.
-  if (emit && !player.exploded && !player.airborne && player.surface == SurfaceType::rough && player.speed > 0x0100) {
+  if (emit && !hidePlayer && !player.exploded && !player.airborne && player.surface == SurfaceType::rough && player.speed > 0x0100) {
     const double perSec = session.tickRateHz * WORLD_SCALE;
     particles_.emitDust(playerPose.x * WORLD_SCALE, 0.4, playerPose.y * WORLD_SCALE, 4,
                         {player.vx * perSec, player.vy * perSec});
@@ -349,7 +378,19 @@ void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEv
   }
 
   // 4. Update Particles & Dynamic Shadow Light following player
-  particles_.update(dtSec);
+  updateRubs(session, poses, dtSec);
+  {
+    const double perSec = session.tickRateHz * WORLD_SCALE;
+    particles_.update(dtSec, {player.vx * perSec, player.vy * perSec}, glm::dvec3(camera.position));
+  }
+  wreck_->update(dtSec, {playerPose.x * WORLD_SCALE, 0, playerPose.y * WORLD_SCALE}, fog_.wind, [&](double x, double z) {
+    const SurfaceSample s = sampleTrackSurface(*session.track, session.detonatedMines, x / WORLD_SCALE, z / WORLD_SCALE);
+    return isTrackSurface(s.surface) ? 0.0 : currentEnv_->floorY;
+  });
+  if (const double kick = wreck_->active() ? wreck_->kick() : 0; kick > 0 && dtSec > 0) {
+    blasts_.push_back({glm::vec3(wreck_->heart()), 3, float(110 * kick), 2});
+    camShake_ = std::max(camShake_, 3.2 * kick);
+  }
 
   {
     // Most of the box lies ahead, where the camera looks.
@@ -384,9 +425,51 @@ void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEv
       spot.intensity = currentEnv_->floodIntensity * n.fade;
       lights_.spots.push_back(spot);
     }
+  // The start signals light the grid, all from one lamp in their middle, and glow in the haze (below).
+  std::vector<glm::vec3> signals;
+  glm::vec3 signalColor(0.0f);
+  if (currentTrackMesh_) {
+    const StartGate& gate = currentTrackMesh_->startGate;
+    signals = gate.lightsOn();
+    if (!signals.empty()) {
+      const glm::vec3 middle = std::accumulate(signals.begin(), signals.end(), glm::vec3(0.0f)) / float(signals.size());
+      signalColor = gate.color * gate.level * nearestFade(glm::distance(glm::dvec2(middle.x, middle.z), glm::dvec2(pwx, pwz)), 300);
+      if (signalColor == glm::vec3(0.0f)) signals.clear();
+      else {
+        gfx::SpotLight spot;
+        spot.color = signalColor;
+        spot.intensity = 65 * float(signals.size());
+        spot.angle = 1.15f;
+        spot.penumbra = 1;
+        spot.position = middle;
+        spot.target = middle + glm::vec3(-20, -14, 0);
+        lights_.spots.push_back(spot);
+      }
+    }
+  }
+
+  lights_.points.clear();
+  if (wreck_->active()) {
+    gfx::PointLight fire;
+    fire.position = glm::vec3(wreck_->heart());  // in the keel: it shines out of the breaks
+    fire.color = wreck_->light();
+    lights_.points.push_back(fire);
+  }
+  // Rubbing metal flickers like a welding arc, on the hulls and in the fog.
+  const auto arc = [&](const Rub& r) {
+    const double flicker = 0.72 + 0.18 * std::sin(elapsedSec_ * 97) + 0.1 * std::sin(elapsedSec_ * 61 + 2);
+    return glm::vec3(1.0f, 0.55f, 0.2f) * float(std::min(r.heat, 1.4) * flicker);
+  };
+  for (const Rub* r : {&railRub_, &rivalRub_})
+    if (r->heat > 0) {
+      gfx::PointLight light;
+      light.position = glm::vec3(r->at + glm::dvec3(0, 0.5, 0));
+      light.color = arc(*r) * 16.0f;
+      lights_.points.push_back(light);
+    }
 
   // 5. Update Dynamic Chase / Classic / Cockpit Camera
-  const bool boosting = player.boostTimer > 0 || player.dashBoostActive;
+  const bool boosting = !player.exploded && (player.boostTimer > 0 || player.dashBoostActive);
   updateCamera(playerPose, boosting, pwx, pwy, pwz, dtSec);
 
   // Volumetric lights: player exhaust + up to 4 nearest rival exhausts + every floodlight beam.
@@ -398,8 +481,13 @@ void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEv
     const VoxelHovercraftRig* rig = size_t(id) < racerRigs_.size() ? racerRigs_[size_t(id)].rig.get() : nullptr;
     return rig ? rig->engineColor() : glm::dvec3(FLOOD_COLOR);
   };
-  exhaust.color = glm::vec3(engineOf(player.id) *
+  exhaust.color = glm::vec3(engineOf(player.id) * (hidePlayer ? 0.0 : 1.0) *
                             (boosting ? 13 : 3.0 + std::min(1.4, playerPose.speed / 0x0900) * 3.5));
+  if (wreck_->active()) {
+    exhaust.pos = glm::vec3(wreck_->heart() + glm::dvec3(0, 0.6, 0));
+    const glm::vec3 fire = wreck_->light() * 0.35f;
+    exhaust.color = fire * std::min(1.0f, 45.0f / std::max({fire.r, fire.g, fire.b, 1.0f}));
+  }
   int lightCount = 1;
   // Also light the swirling wakes of the 4 nearest active rival machines ahead/nearby.
   struct Rival {
@@ -428,6 +516,19 @@ void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEv
     l.color = glm::vec3(engineOf(rv.r->id) * (rBoost ? 10 : 2.2 + std::min(1.4, rv.pose.speed / 0x0900) * 2.8)) *
               nearestFade(std::sqrt(rv.d2), rivalCut);
   }
+  for (const glm::vec3& p : signals) {
+    VolumeLight& l = volumeLights_[size_t(lightCount++)];
+    l.pos = p + glm::vec3(-0.8f, 0, 0);
+    l.cosOuter = -2;
+    l.color = signalColor * 3.5f;
+  }
+  for (const Rub* r : {&railRub_, &rivalRub_})
+    if (r->heat > 0) {
+      VolumeLight& l = volumeLights_[size_t(lightCount++)];
+      l.pos = glm::vec3(r->at + glm::dvec3(0, 0.5, 0));
+      l.cosOuter = -2;
+      l.color = arc(*r) * 4.0f;
+    }
   if (currentEnv_)
     for (const Floodlight& f : currentEnv_->floodlights) {
       if (lightCount == MAX_VOLUME_LIGHTS) break;
@@ -444,6 +545,8 @@ void FZeroVoxelScene::syncSession(RaceSession& session, const std::vector<RaceEv
 void FZeroVoxelScene::render(const std::vector<VolumeLight>& volumeLights, bool boosting) {
   // The rest of three's renderer.render(scene) + postFx.render().
   particleMesh_.upload(particles_);
+  const bool wrecked = wreck_ && wreck_->active();
+  if (wrecked) wreckRenderer_.upload(*wreck_, camera.position);
   camera.updateMatrixWorld();
 
   // Rigs in creation order (three's object ids break depth ties in the transparent sort).
@@ -464,6 +567,7 @@ void FZeroVoxelScene::render(const std::vector<VolumeLight>& volumeLights, bool 
     if (trackRenderer_) trackRenderer_->drawShadowCasters(pass, shadow_.target, renderer_);
     if (currentEnv_) currentEnv_->drawShadowCasters(pass, shadow_.target, renderer_);
     for (const VoxelHovercraftRig* rig : rigs) machines_.drawShadowCaster(pass, shadow_.target, renderer_, *rig);
+    if (wreck_ && wreck_->active()) wreckRenderer_.drawShadowCasters(pass, shadow_.target, renderer_);
   }
 
   // RenderPass of the composer: the HDR scene with its sampleable depth.
@@ -478,16 +582,24 @@ void FZeroVoxelScene::render(const std::vector<VolumeLight>& volumeLights, bool 
     if (currentEnv_) currentEnv_->drawOpaque(pass, hdr, renderer_, camera);
     for (const VoxelHovercraftRig* rig : rigs) machines_.drawOpaque(pass, hdr, renderer_, *rig);
     particleMesh_.draw(pass, hdr, renderer_);
+    if (wreck_ && wreck_->active()) wreckRenderer_.drawOpaque(pass, hdr, renderer_);
     // One transparent list: venue sky voxels / pools / beams and every rig's contact shadow and
     // thruster layers, sorted by renderOrder, depth and creation order like three.
     VenueEnvironment* env = currentEnv_.get();
     machines_.drawTransparent(pass, hdr, renderer_, camera, rigs, [&] {
       if (env) env->drawTransparent(pass, hdr, renderer_);
+      if (currentTrackMesh_) gateMirror_.draw(pass, currentTrackMesh_->startGate);
     });
   }
 
-  const FrameFx fx{sunDir_, boosting ? 1.0 : 0.0, elapsedSec_, &fog_, volumeLights,
-                   currentEnv_ ? currentEnv_->skullBeam(camera.position) : HorizonBeam{}};
+  // The blast kicks the lens, then the colour drains out of the world: less over the void, and not while
+  // the flash of the keel that hits the bottom gives it back.
+  const double age = wrecked ? wreck_->age() : 0;
+  double loss = std::clamp((age - 1.0) / 2.2, 0.0, 1.0);
+  loss *= loss * (3 - 2 * loss);
+  if (wrecked) loss *= (1 - 0.3 * std::clamp(-wreck_->heart().y / 12, 0.0, 1.0)) * (1 - std::min(1.0, wreck_->light().r / 400.0));
+  const FrameFx fx{sunDir_, boosting || (wrecked && age < 0.12) ? 1.0 : 0.0, elapsedSec_, &fog_, volumeLights,
+                   currentEnv_ ? currentEnv_->skullBeam(camera.position) : HorizonBeam{}, loss};
   postFx_.render(fx, output_.color.get(), output_.width(), output_.height());
 }
 
@@ -553,6 +665,21 @@ void FZeroVoxelScene::updateCamera(const RacePose& player, bool isSuperBoost, do
     desiredLook = {pwx + fwdX * 17, pwy + 2.6, pwz + fwdZ * 17};
   }
 
+  if (wreck_->active()) {
+    // The last look: slowly closer, lower and around the keel, or over the edge after the pieces that fall.
+    const auto ease = [&](double end) { const double t = std::min(1.0, wreck_->age() / end); return t * t * (3 - 2 * t); };
+    const glm::dvec3 heart = wreck_->heart();
+    const double fell = std::clamp(-heart.y / 6, 0.0, 1.0), slow = ease(4.5), turn = camYaw_ + slow * 0.55 * (1 - fell);
+    const double dist = glm::mix(13.3 - 3.6 * slow, 9.0, fell), height = glm::mix(6.85 - 2.9 * slow, 7.5, fell);
+    desiredPos = {pwx + std::sin(turn) * dist, height, pwz + std::cos(turn) * dist};
+    desiredLook = glm::mix(glm::dvec3(pwx + fwdX * 17, 2.6, pwz + fwdZ * 17),
+                           heart + glm::dvec3(0, 0.9, 0), ease(0.7));
+    // A long lens follows the fall, or the city would swallow the keel at once.
+    const double lens = glm::degrees(2 * std::atan(5.5 / glm::distance(desiredPos, heart) + 0.1));
+    camera.fov = float(glm::mix(double(camera.fov), std::min(double(camera.fov), lens), fell));
+    camera.updateProjectionMatrix();
+  }
+
   const double lenSq = glm::dot(camPos_, camPos_);
   if (introLeft_ > 0) {
     // Spiral around the machine: from nearly straight overhead, 1.5 turns down onto the chase pose,
@@ -605,6 +732,9 @@ void FZeroVoxelScene::clearSceneObjects() {
   currentEnv_.reset();
   racerRigs_.clear();
   poses_.reset();
+  railRub_ = rivalRub_ = {};
+  wreck_.reset();
+  wreckRenderer_ = {};
 }
 
 }  // namespace fnero

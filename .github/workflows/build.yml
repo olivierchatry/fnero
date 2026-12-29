@@ -59,7 +59,7 @@ jobs:
       - name: Test
         run: build/fnero_tests -tc="$FILTER"
         env:
-          FILTER: "*V8 bit for bit,*ECMAScript*,*speedometer*,*race times*,*best lap*,*best-lap*,writePng*,*impact particles*,*jet trails*,looks for the ROM*,the file dialog*,*panorama seam*,*violet dithering*,*dust columns*,*rolls up behind the wings*"
+          FILTER: "*V8 bit for bit,*ECMAScript*,*speedometer*,*race times*,*best lap*,*best-lap*,writePng*,*impact particles*,*jet trails*,looks for the ROM*,the file dialog*,*panorama seam*,*violet dithering*,*dust columns*,*rolls up behind the wings*,wreck:*"
 
       - name: Package
         run: |

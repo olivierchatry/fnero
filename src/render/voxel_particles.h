@@ -25,7 +25,7 @@ struct Carry {
 };
 inline constexpr Carry STILL{0, 0};
 
-inline constexpr int MAX_PARTICLES = 900;
+inline constexpr int MAX_PARTICLES = 1800;
 
 class VoxelParticleSystem {
  public:
@@ -33,13 +33,17 @@ class VoxelParticleSystem {
 
   void spawn(double x, double y, double z, double vx, double vy, double vz, uint32_t colorHex, double size,
              double maxAge, double gravity = -18, double glow = 1);
+  /** An impact: hot metal flies off all round, in streaks and a few heavier drops. */
   void emitSparks(double x, double y, double z, int count, Carry carry = STILL, double intensity = 1);
+  /** Metal that rubs on metal: streaks that fly off behind the contact, `carry` being its velocity. */
+  void emitGrind(double x, double y, double z, int count, Carry carry, double intensity = 1);
   /** Matte puffs kicked up from the road surface. They drag, so they trail out from under the hull. */
   void emitDust(double x, double y, double z, int count, Carry carry = STILL);
   void emitExplosion(double x, double y, double z, uint32_t shipColorHex, int count = 90, Carry carry = STILL);
   void emitPitHeal(double x, double y, double z, Carry carry = STILL);
   void clear();
-  void update(double dt);
+  /** view: velocity of what the camera follows; the sparks streak against it. eye: none in the face. */
+  void update(double dt, Carry view = STILL, const glm::dvec3& eye = glm::dvec3(1e9));
 
   // mesh.getMatrixAt / the instance attributes.
   const glm::mat4& getMatrixAt(int index) const { return instanceMatrix[index]; }
@@ -58,7 +62,10 @@ class VoxelParticleSystem {
     double maxAge = 1;
     double gravity = 0;
     glm::dvec3 color{1.0};
+    double heat = 0;     // > 0: a spark, which cools down as it flies. See heatColor()
+    bool pops = false;  // it bursts into a star at the end
   };
+  void spark(const glm::dvec3& pos, const glm::dvec3& vel, double size, double maxAge, double heat, bool pops = false);
   double random();  // Math.random()
 
   std::vector<VoxelParticle> particles;

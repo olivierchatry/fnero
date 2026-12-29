@@ -31,9 +31,13 @@ class FZeroAudioEngine {
   bool toggleMute();  // returns the new `muted`
   // Hands queued messages to the audio thread when it has caught up. Call once per frame.
   void pump();
-  void load(std::span<const uint8_t> rom, const TrackMetadata* track = nullptr);
-  void menuSelect();
-  void pause(bool paused);
+  // Songs (port 0): 1 start signals, 2 arrival on the grid, 4 menus, 5 results after giving up, 6 race.
+  void load(std::span<const uint8_t> rom, const TrackMetadata* track = nullptr, Ports ports = {4, 0, 0, 0});
+  void menuSelect();  // the cursor click; the song goes on
+  // The cartridge's pause, also for each move of its cursor: a click, engine and effects off, the song goes on.
+  void pause();
+  void resume() { clickTicks = 4; }  // the same click over the race's sounds, which come back with update()
+  void giveUp(double sec);           // each frame, `sec` after YES: click, fade out, then the results song
   void update(const RaceSession& session, const std::vector<RaceEvent>& events, bool gas);
 
   // Diagnostic: RMS of everything sent to the device so far (0 if none).
@@ -77,6 +81,7 @@ class FZeroAudioEngine {
     SpcPlayer player;
     const int32_t releaseDelay;
     int32_t releaseFrames = -1;  // frames until the menu button release, -1 if none
+    int32_t releaseSong = 4;     // the song that goes on after it
     const int32_t holdDelay;
     int32_t holdFrames = 0;  // frames before the SPC may be given another port state
     const float smoothing;
@@ -86,6 +91,8 @@ class FZeroAudioEngine {
  private:
   static void SDLCALL callback(void* userdata, SDL_AudioStream* stream, int additional, int total);
   void post(const Packet& packet);
+  void click(int32_t port0, int32_t port1);
+  void write(const Ports& ports);
 
   std::unique_ptr<Output> output;
   SDL_AudioStream* stream = nullptr;
@@ -93,6 +100,7 @@ class FZeroAudioEngine {
   std::vector<Packet> pending;
   RaceSound race;
   Ports previous{0, 0, 0, 0};
+  int32_t clickTicks = 0;  // ticks left of the resume click
 };
 
 }  // namespace fnero

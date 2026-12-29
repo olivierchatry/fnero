@@ -6,6 +6,7 @@
 #include <exception>
 #include <optional>
 #include <thread>
+#include <unordered_map>
 
 #include "gfx/device.h"
 #include "gfx/math.h"
@@ -154,6 +155,8 @@ void VoxelHovercraftRig::updateMatrixWorld() {
 }
 
 // A light directional bake keeps voxel edges legible in tunnels; PBR lighting does the rest.
+// Normals are the hull's smooth ones and colour alpha is the face shade: pbr.frag rebuilds the flat
+// faces while voxels are big on screen (StandardMaterial::facetSize).
 gfx::Geometry hullGeometry(const HullPart& part) {
   const std::vector<uint32_t>& cells = part.cells;
   const auto [width, height, depth, unit] = part.grid;
@@ -165,6 +168,26 @@ gfx::Geometry hullGeometry(const HullPart& part) {
   const std::array<double, 6> shade{0.82, 0.9, 0.65, 1, 0.86, 0.94};
   auto cell = [&](int64_t index) -> uint32_t {
     return index >= 0 && index < int64_t(cells.size()) ? cells[size_t(index)] : 0;  // undefined is falsy
+  };
+  // Smooth normal at a grid corner: from the solid cells toward the empty ones within a few voxels,
+  // so a staircase of steps gets the normal of the slope it approximates. Shared by every quad there.
+  constexpr int R = 3, MAX_RUN = 4;
+  std::unordered_map<uint64_t, glm::vec3> slopes;
+  auto slope = [&](int32_t x, int32_t y, int32_t z) {
+    const uint64_t key = (uint64_t(uint32_t(x)) << 42) | (uint64_t(uint32_t(y)) << 21) | uint32_t(z);
+    if (const auto it = slopes.find(key); it != slopes.end()) return it->second;
+    glm::vec3 sum(0.0f);
+    for (int dy = -R; dy < R; dy++)
+      for (int dz = -R; dz < R; dz++)
+        for (int dx = -R; dx < R; dx++) {
+          const int32_t cx = x + dx, cy = y + dy, cz = z + dz;
+          const bool solid = cx >= 0 && cy >= 0 && cz >= 0 && cx < width && cy < height && cz < depth &&
+                             cells[(size_t(cy) * depth + cz) * width + cx];
+          if (solid) continue;
+          const glm::vec3 o(dx + 0.5f, dy + 0.5f, dz + 0.5f);
+          sum += o * std::max(0.0f, 1 - glm::dot(o, o) / (R * R));
+        }
+    return slopes[key] = sum;
   };
 
   for (int face = 0; face < 6; face++) {
@@ -187,16 +210,16 @@ gfx::Geometry hullGeometry(const HullPart& part) {
           visible[size_t(row) * cols + col] = c && (edge || !cell(index + step)) ? c : 0;
         }
       }
-      // Merge equal paint across both axes so a flat panel costs two triangles
-      // regardless of the resolution of the underlying grid.
+      // Merge equal paint across both axes, at most MAX_RUN voxels each way: the smooth normals are
+      // only known at the corners, and a longer quad would smear them into streaks.
       for (int32_t row = 0; row < rows; row++) {
         for (int32_t col = 0; col < cols; col++) {
           const uint32_t paint = visible[size_t(row) * cols + col];
           if (!paint) continue;
           int32_t end = col + 1;
-          while (end < cols && visible[size_t(row) * cols + end] == paint) end++;
+          while (end < cols && end - col < MAX_RUN && visible[size_t(row) * cols + end] == paint) end++;
           int32_t bottom = row + 1;
-          while (bottom < rows) {
+          while (bottom < rows && bottom - row < MAX_RUN) {
             const size_t base = size_t(bottom) * cols;
             bool same = true;
             for (int32_t x = col; x < end; x++) {
@@ -215,8 +238,14 @@ gfx::Geometry hullGeometry(const HullPart& part) {
             corner[u] = (vertex == 1 || vertex == 2 ? end : col) + origin[u];
             corner[v] = (vertex >= 2 ? bottom : row) + origin[v];
             geo.positions.emplace_back(float(corner[0] * unit), float(corner[1] * unit), float(corner[2] * unit));
-            geo.colors.emplace_back(float(color.r), float(color.g), float(color.b), 1.0f);
-            geo.normals.push_back(normal);
+            geo.colors.emplace_back(float(color.r), float(color.g), float(color.b), float(shade[face]));
+            const glm::vec3 s = slope(int32_t(corner[0] - origin[0]), int32_t(corner[1] - origin[1]),
+                                      int32_t(corner[2] - origin[2]));
+            const float len = glm::length(s);
+            // Thin plates and nooks have no clear slope: lean on the face so the normal stays on its side.
+            glm::vec3 n = len > 1e-3f ? s / len : normal;
+            if (glm::dot(n, normal) < -0.1f) n = glm::normalize(n * 0.5f + normal);
+            geo.normals.push_back(n);
           }
           if (positive) geo.indices.insert(geo.indices.end(), {i, i + 1, i + 2, i, i + 2, i + 3});
           else geo.indices.insert(geo.indices.end(), {i, i + 2, i + 1, i, i + 3, i + 2});
@@ -226,6 +255,27 @@ gfx::Geometry hullGeometry(const HullPart& part) {
     }
   }
   return geo;
+}
+
+glm::dvec4 cockpitOf(const Hull& hull) {
+  const auto [width, height, depth, unit] = hull.grid;
+  const auto top = [&](int x, int z) {
+    int y = height;
+    while (y > 0 && !hull.cells[(size_t(y - 1) * depth + z) * width + x]) y--;
+    return y;
+  };
+  // The highest part of the front two thirds, just beside the middle: fins and wings stand further back.
+  const int mid = width / 2 + width / 40;
+  int crest = 0;
+  for (int z = 0; z < depth * 2 / 3; z++)
+    if (top(mid, z) > top(mid, crest)) crest = z;
+  // It ends where the hull has dropped by a sixth.
+  const auto high = [&](int x, int z) { return top(x, z) * 6 >= top(mid, crest) * 5; };
+  int side = mid, front = crest, rear = crest;
+  while (side + 1 < width && high(side + 1, crest)) side++;
+  while (front > 0 && high(mid, front - 1)) front--;
+  while (rear + 1 < depth && high(mid, rear + 1)) rear++;
+  return {side + 1 - width / 2.0, top(mid, crest), depth / 2.0 - front, depth / 2.0 - rear - 1};
 }
 
 std::unique_ptr<VoxelHovercraftRig> buildVoxelHovercraft(const FZeroRomData& rom, int paletteIndex,
@@ -289,6 +339,7 @@ std::unique_ptr<VoxelHovercraftRig> buildVoxelHovercraft(const FZeroRomData& rom
   rig->thrusters = createThrusters(rig->root, rig->body, model.jets, unit, k, model.paint);
   rig->primaryColor = colorFromHex(model.paint);
   rig->primaryHex = model.paint;
+  rig->cockpit = glm::vec4(cockpitOf(model) * (unit * k));
   return rig;
 }
 
@@ -337,11 +388,13 @@ void MachineRenderer::drawOpaque(gfx::Pass& pass, const gfx::RenderTarget& targe
                                  const VoxelHovercraftRig& rig) const {
   if (!rig.root.visible || !rig.gpu) return;
   const bool fine = rig.fineDetail || !rig.hullCoarse;
+  gfx::StandardMaterial hullMat = rig.hullMat;
+  hullMat.facetSize = float(rig.fineVoxelSize * (fine ? 1 : 2));  // the coarse hull's voxels are twice as big
   renderer.draw(pass, target, fine ? rig.gpu->hull : rig.gpu->hullCoarse, glm::mat4(rig.hull.matrixWorld),
-                rig.hullMat, true);
+                hullMat, true);
   for (size_t i = 0; i < rig.rudders.size(); i++)
     renderer.draw(pass, target, fine ? rig.gpu->rudders[i] : rig.gpu->ruddersCoarse[i],
-                  glm::mat4(rig.rudders[i].matrixWorld), rig.hullMat, true);
+                  glm::mat4(rig.rudders[i].matrixWorld), hullMat, true);
   if (!rig.gpu->petals.count) return;  // no jets
   gfx::StandardMaterial metal;
   metal.vertexColors = true;

@@ -52,7 +52,7 @@ The European ROM defaults to **50 Hz PAL**. The menu also offers 60 Hz, which ru
 | Cycle Camera (`Chase` / `Classic` / `Cockpit`) | `C` | — |
 | Restart Track | `R` | — |
 | Mute Audio | `M` | — |
-| Pause / Menu | `Esc` / `P` | — |
+| Pause (after the green light) | `Enter` / `Esc` / `P` | Start |
 
 ## Cartridge data and verification
 

@@ -33,6 +33,16 @@ constexpr std::array<std::array<size_t, 8>, 4> kGo{{
     {0x7afde, 0x7aff6, 0x7b00e, 0x7b026, 0x7b03e, 0x7b056, 0x7b06e, 0x7b06e},
     {0x7b100, 0x7b118, 0x7b130, 0x7b148, 0x7b160, 0x7b178, 0x7b190, 0x7b190},
 }};
+// How far left GO, then !!, have flown at each frame after the green light (sprite table captures).
+// Past the end they keep their last speed, 16 pixels a frame.
+constexpr int kGoShift[] = {0, 0, 0, 0, 0, 0, 0, 1, 2, 5, 9, 14, 20, 27, 35, 44, 54, 65, 77, 90, 104, 120, 136};
+constexpr int kBangShift[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  0,  0,  1,  1,
+                              2, 2, 3, 4, 5, 6, 8, 12, 18, 26, 36, 48, 62, 78};
+
+int signShift(std::span<const int> shifts, int frame) {
+  const int last = int(shifts.size()) - 1;
+  return shifts[size_t(std::min(frame, last))] + std::max(0, frame - last) * 16;
+}
 
 SnesPalette hudPalette(std::span<const uint8_t> rom, int p) {
   SnesPalette pal = romPalette(rom, kHudPalettes + size_t(p) * 8);
@@ -277,15 +287,18 @@ void drawSnesHud(SnesCanvas& c, const FZeroRomData& data, const SnesHudView& v, 
   for (int i = 0; i < 3; i++)
     c.tile(rx + 208 + i * 8, by + 208, maskedTile(rom, kSJet), op[i < v.boostCharges ? 3 : 2]);
 
-  // Signs and announcements
-  if (v.sign == SnesHudView::Sign::ready) {
+  // Signs and announcements. The pause question takes the place of GO!!
+  const int goFrame = int(std::lround(s.player->raceTime * s.tickRateHz));
+  const int goX = cx + 96 - signShift(kGoShift, goFrame), bangX = cx + 144 - signShift(kBangShift, goFrame);
+  if (!s.raceStarted && s.frameCount > 0) {
     for (int row = 0; row < 2; row++)
       for (int col = 0; col < 10; col++)
         c.tile(cx + 88 + col * 8, cy + 83 + row * 8, maskedTile(rom, kReady[size_t(row)][size_t(col)]), op[3]);
-  } else if (v.sign == SnesHudView::Sign::go) {
+  } else if (s.raceStarted && !s.paused && bangX >= 0) {  // hidden as soon as it reaches the edge
     for (int row = 0; row < 4; row++)
       for (int col = 0; col < 8; col++)
-        if (const size_t e = kGo[size_t(row)][size_t(col)]) c.tile(cx + 96 + col * 8, cy + 72 + row * 8, maskedTile(rom, e), op[0]);
+        if (const size_t e = kGo[size_t(row)][size_t(col)])
+          c.tile((col < 6 ? goX + col * 8 : bangX + (col - 6) * 8), cy + 72 + row * 8, maskedTile(rom, e), op[0]);
   } else if (!v.banner.empty()) {
     raceText(c, rom, cx + 128 - int(v.banner.size()) * 4, cy + 83, v.banner, op[0]);  // as "2. BIG BLUE"
   }

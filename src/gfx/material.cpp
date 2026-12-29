@@ -17,7 +17,7 @@ namespace fnero::gfx {
 
 namespace {
 
-constexpr int kMaxPointLights = 4, kMaxSpotLights = 4;
+constexpr int kMaxPointLights = 4, kMaxSpotLights = 5;
 
 // shaders/pbr.frag MaterialBlock / LightBlock, basic.frag MaterialBlock
 struct StandardMaterialUniforms {
@@ -141,7 +141,7 @@ void MeshRenderer::bindStandard(Pass& pass, const StandardMaterial& m, bool rece
   u.pbr = {m.roughness, m.metalness, m.clearcoat, m.clearcoatRoughness};
   u.flags = {m.envMapIntensity, m.deckTiles ? 2.0f : m.map ? 1.0f : 0.0f, m.emissiveMap ? 1.0f : 0.0f,
              m.transparent ? 1.0f : 0.0f};
-  u.flags2 = {sideValue(m.side), receiveShadow ? 1.0f : 0.0f, 0, 0};
+  u.flags2 = {sideValue(m.side), receiveShadow ? 1.0f : 0.0f, m.facetSize, 0};
   pass.fragmentUniforms(1, u);
   SDL_GPUSampler* mapSampler = m.mapSampler ? m.mapSampler : dev_->sampler(Filter::linear, Wrap::clamp, true);
   SDL_GPUSampler* linear = dev_->sampler(Filter::linear, Wrap::clamp, true);

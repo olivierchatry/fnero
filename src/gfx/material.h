@@ -11,7 +11,7 @@
 //   colour * intensity (no PI factor), point/spot use intensity in candela with inverse-square
 //   `decay` = 2 and optional cutoff `distance`. spot cone: coneCos = cos(angle),
 //   penumbraCos = cos(angle * (1 - penumbra)). Positions/targets are world space. At most 4 point and
-//   4 spot lights; extra ones are ignored. `environment` = scene.environment (PMREM), may be null.
+//   5 spot lights; extra ones are ignored. `environment` = scene.environment (PMREM), may be null.
 // - ShadowMap = DirectionalLight.shadow with PCFShadowMap: an orthographic depth map rendered from the
 //   light toward its target. Per frame: shadow.update(light) then render casters with
 //   MeshRenderer::drawDepth in a Pass on shadow.target (clear depth 1); receivers pass
@@ -55,6 +55,10 @@ struct StandardMaterial {
   // Task 12 (track deck only): per-tile texture for pbr.frag's deckColor(); `map` is then the tile
   // atlas, both sampled with mapSampler, and emissiveMap must be null (they share a slot).
   const Texture* deckTiles = nullptr;
+  // Voxel hulls: world size of one voxel (0: off). The mesh then carries a smooth normal and its face
+  // shade in colour alpha; pbr.frag shades each face flat while a voxel spans a few pixels, and fades
+  // to the smooth normal and shade as voxels shrink, so sub-pixel steps stop shimmering into moire.
+  float facetSize = 0;
 };
 
 struct BasicMaterial {

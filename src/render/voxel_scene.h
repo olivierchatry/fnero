@@ -35,6 +35,7 @@
 #include "render/voxel_machines.h"
 #include "render/voxel_mesher.h"
 #include "render/voxel_particles.h"
+#include "render/wreck.h"
 
 namespace fnero {
 
@@ -75,6 +76,8 @@ class FZeroVoxelScene {
   void updateCamera(const RacePose& player, bool isSuperBoost, double pwx, double pwy, double pwz, double dtSec);
   void render(const std::vector<VolumeLight>& volumeLights, bool boosting);
   void clearSceneObjects();
+  /** The sparks of the player's hull on the rail and on a rival, for as long as they touch. */
+  void updateRubs(const RaceSession& session, const RacePoseFrame& poses, double dtSec);
 
   gfx::Device& dev_;
   gfx::MeshRenderer renderer_;
@@ -90,6 +93,7 @@ class FZeroVoxelScene {
   gfx::EnvironmentMap envMap_;
   gfx::RenderTarget output_;
   MachineRenderer machines_;
+  StartGateMirror gateMirror_;
 
   std::unique_ptr<BuiltVoxelTrack> currentTrackMesh_;
   std::unique_ptr<VoxelTrackRenderer> trackRenderer_;
@@ -102,7 +106,19 @@ class FZeroVoxelScene {
   std::vector<RigSlot> racerRigs_;  // by racer id
   uint64_t rigSerial_ = 0;
   std::unique_ptr<RacePoses> poses_;
+  std::unique_ptr<Wreck> wreck_;  // of the player's machine
+  WreckRenderer wreckRenderer_;
   int32_t lastParticleFrame_ = -1;
+  // An impact of the race starts it, and it goes on until the hulls part: the race only counts one every
+  // few ticks. `at` is where they touch in this frame.
+  struct Rub {
+    double heat = 0, debt = 0;
+    int burst = 0;               // sparks of the impact itself, still to come
+    int side = 1;                // of the road the rail is on: -1 left, 1 right
+    const RacerState* rival = nullptr;
+    glm::dvec3 at{0.0};
+  };
+  Rub railRub_, rivalRub_;
 
   // Smooth chase camera state
   glm::dvec3 camPos_{0.0}, camLookAt_{0.0}, lastPlayerPos_{0.0};

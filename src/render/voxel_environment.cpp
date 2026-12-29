@@ -177,6 +177,8 @@ std::vector<LampPost> findLampPosts(const DecodedTrack& track, int every, int ma
     const double x = cx + px * d;
     const double z = cz + pz * d;
     if (d > 60 || onTrack(x, z)) continue;
+    // Clear of the start gate's legs (start_gate.h).
+    if (std::abs(x - track.startX * WORLD_SCALE - 6) < 14 && std::abs(z - track.startY * WORLD_SCALE) < 60) continue;
     out.push_back({x, z, -px, -pz, d});
   }
   return out;
@@ -225,7 +227,7 @@ VenueTheme getVenueTheme(int venueId, int variant) {
 }
 
 std::vector<NearFlood> nearestFloods(const std::vector<Floodlight>& floods, double x, double z) {
-  constexpr size_t LIT = 4;       // pbr.frag MAX_SPOT_LIGHTS
+  constexpr size_t LIT = 4;       // pbr.frag MAX_SPOT_LIGHTS, less one for the start signals
   constexpr double RANGE = 450;  // a road pool is a few pixels tall beyond this
   // ponytail: O(n log n) over <= 16 floodlights per frame, fine as is.
   std::vector<std::pair<double, const Floodlight*>> near;
@@ -580,11 +582,6 @@ VenueLayout buildVenueLayout(const DecodedTrack& track) {
                      : isNight ? lerpColor(hexColor(theme.ambient), fog, 0.25f) * 0.75f + glow * 0.11f
                      : theme.style == VenueStyle::wind ? hexColor(0x9ec8d8) * 0.74f
                                                        : lerpColor(fog, hexColor(theme.sun), 0.12f) * 0.72f;
-  a.wakeColor = theme.style == VenueStyle::fire ? glm::vec3(1.0f, 0.42f, 0.12f)
-                : theme.style == VenueStyle::desert || theme.style == VenueStyle::canyon
-                    ? hexColor(0xf2c888) * 0.85f
-                : isNight ? lerpColor(fog, glow, 0.5f) * 1.05f
-                          : lerpColor(fog, glow, 0.28f) * 0.95f;
   a.volumeHaze = isNight ? 0.024f : 0.009f;
   a.windyFog = theme.style == VenueStyle::wind;
 

@@ -26,6 +26,7 @@ using Ports = std::array<int32_t, 4>;
 struct AudioMessage {
   // unload (C++ only): the cartridge's program failed to load. Forget the previous one, so that a
   // later pause(false) cannot resume it, and ignore port writes until the next successful load.
+  // pause: stops the chip. The game no longer sends it: the cartridge's pause keeps the song going.
   enum class Type { load, ports, pause, unload };
   Type type;
   // load only. Shared so that taking a message on the audio thread never allocates or frees.

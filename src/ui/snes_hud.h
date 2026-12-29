@@ -30,8 +30,7 @@ struct SnesHudView {
   int spares = -1;  // -1 hides the spare machines
   int machine = 0;
   int boostCharges = 0;
-  enum class Sign { none, ready, go } sign = Sign::none;
-  std::string banner;  // other announcements, in the menu font
+  std::string banner;  // announcements in the menu font; READY and GO!! come from the session
 };
 
 void drawSnesHud(SnesCanvas& c, const FZeroRomData& rom, const SnesHudView& v, const RaceSession& session);

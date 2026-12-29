@@ -195,14 +195,27 @@ void addEnginesFine(Hull& hull, const SpriteFrame& rear, int machine, const std:
     const int y = std::max(radius, static_cast<int>(jsRound(height0 * (1 - row / FRAME_HEIGHT))));
     hull.jets.push_back({static_cast<double>(x) * res, static_cast<double>(y) * res,
                          (z + 0.5 - depth0 / 2.0) * res, static_cast<double>(radius) * res});
-    // The resolution-1 disc spans columns width0/2 + x +- radius and rows y +- radius (cell centres).
+    // The Falcon's exhausts project past the recessed deck. Build a stepped
+    // sleeve around each actual disc, stopping short of the adjoining rims.
+    const int extent = machine == 0 ? radius + 3 : radius;
+    const int base = machine == 0 ? z - 14 : z - radius;
     const double cx = width0 / 2.0 + x, cy = y + 0.5;
-    for (int fy = (y - radius) * res; fy < (y + radius + 1) * res; fy++) {
-      for (int fx = static_cast<int>((cx - radius) * res); fx < static_cast<int>((cx + radius) * res); fx++) {
+    for (int fy = (y - extent) * res; fy < (y + extent + 1) * res; fy++) {
+      for (int fx = static_cast<int>((cx - extent) * res); fx < static_cast<int>((cx + extent) * res); fx++) {
         const double dx = (fx + 0.5) / res - cx, dy = (fy + 0.5) / res - cy;
         const double d = jsHypot(dx, dy);
-        if (d > radius || fy >= height) continue;
-        for (int k = (z - radius) * res; k < z * res; k++) put(fx, fy, k, colors[13]);
+        if (d > extent || fy >= height) continue;
+        if (d > radius) {
+          const double band = d - radius;
+          const int end = z - (band < 1 ? 0 : band < 2 ? 2 : 4);
+          const int metal = dy > 2 ? 11 : dy < -2 ? 13 : 12;
+          for (int k = base * res; k < end * res; k++) {
+            const int trim = k < (end - 1) * res ? 6 : 4;
+            put(fx, fy, k, colors[band < 1 ? 1 : band < 2 ? metal : trim]);
+          }
+          continue;
+        }
+        for (int k = base * res; k < z * res; k++) put(fx, fy, k, colors[13]);
         const bool rim = d > radius - 1.45;
         for (int k = z * res; k < (z + 1) * res; k++) put(fx, fy, k, rim ? colors[12] : colors[1]);
         for (int k = (z + 1) * res; k < (z + 2) * res; k++)
@@ -256,7 +269,7 @@ void addEngines(Hull& hull, const SpriteFrame& rear, int machine, const std::arr
 // A paint is either a palette index or a function of the sprite row.
 struct Column {
   double x, z, roof, floor, edge, profile, keel;
-  bool last;
+  bool last, fine;
   const View &rear, &front, &side;
   double u;
   int rows, rowStart, rowEnd, height, width, depth, j, i;
@@ -281,10 +294,65 @@ struct Column {
       int p;
       if constexpr (std::is_arithmetic_v<Paint>) p = paint;
       else p = paint(rowEnd - (y + 0.5) * rows / height);
+      if (!p) continue;  // outside the painted section, e.g. behind a curved panel
       hull.cells[index + i] = hull.cells[index - 1 - i] = colors[p];
     }
   }
 };
+
+// On the fine model the hatch rolls down into the grille, well ahead of
+// the four nozzle lips. The tall outer fairings run back alongside them.
+void falconTail(const Column& c, double roof, double floor) {
+  const double x = c.x, z = c.z;
+  const double hatch = sq(x / 3.9) + sq((z - 34.3) / 4.6);
+  const double deck = 12.6 + 3.8 * sq(x / 6.5) + 2.5 * sq((z - 34) / 7) - 1.15 * std::max(0.0, 1 - hatch);
+  const double pod = 10.2 + 3.2 * sq((x - 11.5) / 4.8) + 1.9 * sq(std::max(0.0, x - 16)) +
+                     0.7 * sq(std::max(0.0, z - 44.5)) * std::clamp((15 - x) / 2, 0.0, 1.0);
+  const double blend = std::clamp((z - 27) / 4.5, 0.0, 1.0);
+  roof = std::lerp(roof, std::min(deck, pod), blend);
+  const double stripe = sq((x - 11.5) / 1.1) + sq((z - 26) / 10);
+  // Three transverse cooling slots follow the arch of each nacelle.
+  const double slot = z - 36.5 - 0.14 * sq(x - 11.5);
+  const bool vent = std::abs(x - 11.5) < 2.2 && slot > 0 && slot < 4.5 && std::fmod(slot, 1.65) < 0.75;
+  if (vent) roof += 0.7;
+  c.fill(roof, floor, [&](double y) -> int {
+    // Scoop the middle out between the engine pods. The two cyan blades
+    // sit forward of the lower lip but stand proud of their dark backing.
+    if (x < 6.5) {
+      const double lip = 41.9 + 0.6 * sq(x / 6.5);
+      const double end = lip - 0.48 * std::max(0.0, 19 - y) - 0.65 * std::max(0.0, y - 27.5);
+      if (z > end) return 0;
+      if (y >= 19.6 && y < 26.4 && x < 5.7 - 0.42 * std::abs(y - 23)) {
+        const bool blade = std::abs(y - 21.7) < 0.41 || std::abs(y - 24.2) < 0.41;
+        if (z > lip - (blade ? 0.65 : 1.8)) return 0;
+        if (blade && z > lip - 1) return x < 4 ? 9 : 4;
+        return 1;
+      }
+      if (hatch < 1.2 && y < roof + 1.3)
+        return hatch < 0.18 ? 2 : hatch < 0.60 ? 3 : hatch < 1 ? 4 : 6;
+      if (y > 27.5) return y < 28.5 && z > end - 1.2 ? 12 : 6;
+      return x > 5.4 || y > 18.5 ? 6 : 5;
+    }
+
+    // Split the overhanging blue cowl from the lower skid, with a hooded
+    // amber scoop on each shoulder. Leave room for the metal sleeves.
+    const double flank = std::clamp((x - 12) / 3.0, 0.0, 1.0);
+    const double inlet = sq((x - 14.8) / 2.3) + sq((y - 23) / 4.4);
+    const double end = 41.5 + 4.5 * flank + std::max(0.0, 17 - y) * 0.8 - 2.4 * std::clamp(1 - inlet, 0.0, 0.6);
+    if (z > end) return 0;
+    const double scoop = sq((x - 14.5) / 1.55) + sq((y - 15.2) / 2.1);
+    if (scoop < 1 && z > 43) {
+      if (z > 45.5 && scoop < 0.7) return 0;
+      return scoop < 0.56 ? 7 : 1;
+    }
+    if (inlet < 0.55 && z > 42) return 1;
+    if (y > floor - 2.4) return y > floor - 1 ? 13 : 11;
+    if (vent && y < roof + 1) return 6;
+    if (stripe < 1 && y < roof + 1) return 4;
+    if (x < 7.7 || y > 18.5 || x > 16.2) return 6;
+    return 5;
+  });
+}
 
 void blueFalcon(const Column& c) {
   const double x = c.x, z = c.z, edge = c.edge, profile = c.profile, keel = c.keel;
@@ -314,6 +382,7 @@ void blueFalcon(const Column& c) {
     if (x < 7 && z >= 32) {
       roof = std::max(roof, 11.5 + sq(x / 7) * 3.5);
     }
+    if (c.fine && z >= 27 && x <= 17.5) return falconTail(c, roof, floor);
     const double dorsalOval = sq(x / 3.8) + sq((z - 37.5) / 4.8);
     const double canopyArch = sq(x / 5.5) + sq((z - 13) / 12.2);
     const bool onCanopy = z > 1 && z < 25.2 && (canopyArch < 1 || (z < 12 && x < 2.8 + z * 0.22));
@@ -546,14 +615,70 @@ void goldenFox(const Column& c) {
   }
 }
 
+// Wrap the two views of the flame decal around the shoulders.
+int stingrayFlame(const Column& c, double y) {
+  if (c.z <= 19) return 0;
+  const int p = c.flank(y);
+  if (c.edge < 5 && p >= 8 && p <= 10) return p;
+  const int wrap = c.rearPixel(y + (c.z - 32) * 0.65);
+  return c.x > 2 && c.edge > 2 && wrap >= 8 && wrap <= 10 ? wrap : 0;
+}
+
+// The fine shell rolls from the cockpit down to a continuous lavender rim.
+// The upper and lower halves share the same elliptical cross sections.
+void stingrayBody(const Column& c) {
+  const double x = c.x, z = c.z;
+  const double section = std::sqrt(std::max(0.0, 1 - sq(x / 23.25) - sq((z - 19.8) / 21.3)));
+  const double shoulder = sq((x - 14.8) / 5.7) + sq((z - 21.8) / 8.3);
+  const double tail = 4.8 * sq(std::max(0.0, (z - 29) / 9)) * (1 - sq(x / 23));
+  const double shell = 23.5 - 16.8 * section - 3.75 * sq(std::max(0.0, 1 - shoulder)) + tail;
+  const double floor = std::max(c.floor, 24.5 + 7.6 * section);
+
+  // Blend the steeper front glass into the crown with no vertical seam
+  // where the side sprite's flat roof used to meet the deck.
+  const double arch = sq(x / 10) + sq((z - 19.5) / 14);
+  const double crown = shell - 3.8 * sq(std::max(0.0, 1 - arch));
+  const double glass = sq(x / 10) + sq((z - 14.5) / 18.5);
+  const double canopy = glass < 1 ? 14.05 - 11.6 * std::sqrt(1 - glass) : shell;
+  const double roof = std::lerp(std::min(shell, canopy), crown, std::clamp((z - 12.5) / 5, 0.0, 1.0));
+  const double visor = sq(x / (4.7 + 0.2 * z)) + sq((z - 7) / 6.6);
+  const double rim = 23.4 + 0.9 * sq((z - 20) / 20);
+  c.fill(roof, floor, [&](double y) -> int {
+    if (z < 5 && x > 5 && x < 11 && y >= 19 && y < 26) {
+      const int p = c.nosePixel(y + 2);
+      if (p) return p;
+    }
+    if (visor < 1 && y < 19) {
+      const int p = c.nosePixel(std::clamp(23 - z * 1.3, 8.0, 21.5));
+      if (visor > 0.88) return 1;
+      return p == 2 || (p >= 11 && p <= 14) ? p : 1;
+    }
+    if (z > 34) {
+      const double collar = sq((x - 6) / 5.7) + sq((y - 25.4) / 6.1);
+      if (collar < 1) return collar < 0.78 ? 1 : 6;
+    }
+    if (y > rim + 0.9) return 6;
+    if (y > rim - 0.65) return 3;
+    if (arch < 0.24 && y < shell) return 3;
+    if (shoulder < 0.55 && y < roof + 2.5) {
+      if (z > 23 && shoulder > 0.35) return 6;
+      if (shoulder < 0.13) return 3;
+    }
+    if (const int flame = stingrayFlame(c, y)) return flame;
+    return y > rim - 3.4 ? 5 : 4;
+  });
+}
+
 void fireStingray(const Column& c) {
-  const double x = c.x, z = c.z, floor = c.floor, edge = c.edge, profile = c.profile, keel = c.keel;
+  const double x = c.x, z = c.z, floor = c.floor, profile = c.profile, keel = c.keel;
   double roof = c.roof;
   const auto orElse = [](int p, int q) { return p ? p : q; };
   // Fire Stingray. Project the flames around the rounded shoulders, join the
   // full-height striped tail rudder with its silver mounting strut, and keep
   // the lavender rim & front lamps crisp.
-  if (z < 38) {
+  if (z < 38 && c.fine) {
+    stingrayBody(c);
+  } else if (z < 38) {
     if (x < 6 && z < 30) roof = profile + std::max(0.0, x - 4.5) * 0.8;
     const double bubble = sq((x - 15) / 4.5) + sq((z - 21) / 6);
     if (bubble < 1) roof -= 2.6 * std::sqrt(1 - bubble);
@@ -570,12 +695,7 @@ void fireStingray(const Column& c) {
         return orElse(c.flank(15 + (x - 15) * 0.6), 4);
       }
       if (x < 6 && z < 29) return y < roof + 1 ? 3 : 5;
-      if (z > 19) {
-        const int p = c.flank(y);
-        if (edge < 5 && p >= 8 && p <= 10) return p;
-        const int wrap = c.rearPixel(y + (z - 32) * 0.65);
-        if (x > 2 && edge > 2 && wrap >= 8 && wrap <= 10) return wrap;
-      }
+      if (const int flame = stingrayFlame(c, y)) return flame;
       return y > floor - 6 ? 5 : 4;
     });
     // Include the complete pair of lamps on the curved nose. The grille
@@ -587,7 +707,8 @@ void fireStingray(const Column& c) {
   // Dorsal fin sweep, metallic silver horizontal hinge strut (rows 10..15),
   // and full-height yellow/black-barred tail rudder (z >= 40).
   if (x < 1 && z >= 30) {
-    c.fill(profile, z < 40 ? 15.2 : keel, [&](double y) -> int {
+    const double finTop = c.fine ? std::max(profile, 11 - (z - 30) * 1.2) : profile;
+    c.fill(finTop, z < 40 ? 15.2 : keel, [&](double y) -> int {
       if (z < 40 && y >= 10) return orElse(c.flank(y), 11);
       return orElse(c.flank(y), 6);
     });
@@ -671,7 +792,7 @@ Hull sculptHull(int machine, const std::array<RGB, 16>& palette, const std::vect
       if (x > span) continue;
       const auto [roof, floor] = carve(views, x, z);
       // The rear paint covers the last slice of the resolution-1 grid.
-      guide.build(Column{x, z, roof, floor, span - x, profile, keel, j >= depth - res, rear, front, side, u,
+      guide.build(Column{x, z, roof, floor, span - x, profile, keel, j >= depth - res, res > 1, rear, front, side, u,
                          rows, rowStart, rowEnd, height, width, depth, j, i, hull, colors});
     }
   }

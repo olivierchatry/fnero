@@ -42,7 +42,7 @@ struct RaceSession {
   int32_t gridRevs = 0;
   /** Simulation ticks remaining before the last signal of the SPC countdown. */
   int32_t countdownFrames = 0;
-  int32_t countdownPhase = 3;  // 3, 2, 1, 0 (GO)
+  int32_t countdownPhase = 4;  // 4 (lights off, before the first signal), 3, 2, 1, 0 (GO)
   bool raceStarted = false;
   int32_t frameCount = 0;
   bool paused = false;

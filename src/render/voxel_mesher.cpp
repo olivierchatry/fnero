@@ -138,81 +138,6 @@ void addSupportPylons(const DecodedTrack& track, BuiltVoxelTrack& built) {
   built.meshes.push_back(std::move(instCaps));
 }
 
-std::vector<std::shared_ptr<gfx::StandardMaterial>> addStartFinishGantry(const DecodedTrack& track,
-                                                                         BuiltVoxelTrack& built) {
-  // Measure actual road width vertically (along Y / Z) at startX so the gantry hugs both guardrails!
-  const int32_t startTx = (track.startX >> 3) & 1023;
-  const int32_t startTy = (track.startY >> 3) & 511;
-
-  int32_t topTy = startTy;
-  int32_t botTy = startTy;
-  while (topTy > 0 && isTrackSurface(classifyTile(track.tiles[(topTy - 1) * 1024 + startTx]))) topTy--;
-  while (botTy < 511 && isTrackSurface(classifyTile(track.tiles[(botTy + 1) * 1024 + startTx]))) botTy++;
-
-  const double wx = track.startX * WORLD_SCALE;
-  const double zNorth = (topTy + 0.5) * TILE_WORLD_SIZE;
-  const double zSouth = (botTy + 0.5) * TILE_WORLD_SIZE;
-  const double zCenter = (zNorth + zSouth) * 0.5;
-  const double span = std::max(24.0, zSouth - zNorth + 2);
-  const double gantryH = 18;
-  // The gantry group sits at (wx, 0, zCenter); children are placed relative to it.
-  auto at = [&](double x, double y, double z) { return translation(wx + x, y, zCenter + z); };
-
-  auto steelMat = standard(0xd8e0ec, 0.4f, 0.55f);
-  auto darkMat = standard(0x1c2230, 0.65f, 0.45f);
-  auto accentMat = standard(0x00d8ff, 1, 0);
-  accentMat->emissive = gfx::hexColor(0x00aaff);
-  accentMat->emissiveIntensity = 0.85f;
-
-  // Twin voxel towers on north & south sides
-  auto towerGeo = box(3.2f, float(gantryH), 3.2f);
-  auto stripGeo = box(3.5f, float(gantryH - 3), 0.8f);
-  for (const int side : {-1, 1}) {
-    addMesh(built, towerGeo, steelMat, at(0, gantryH / 2, side * (span / 2)), true);
-    addMesh(built, stripGeo, accentMat, at(0, gantryH / 2, side * (span / 2)));
-  }
-
-  // Overhead truss beam
-  addMesh(built, box(4.2f, 4.0f, float(span + 4)), darkMat, at(0, gantryH - 1.5, 0), true);
-
-  // Checkered voxel banner blocks along top beam facing oncoming racers (-X side)
-  // Task 12: the banner is voxel-built, so its checks shrink with the voxels: each 2.0 x 1.4 block of
-  // the TS becomes 2 x 2 checks over the same banner, drawn as two instanced meshes.
-  auto chkGeo = box(0.6f, 0.7f, 1.0f);
-  auto whiteMat = standard(0xf4f7ff, 0.35f, 0);
-  auto blackMat = standard(0x111520, 0.6f, 0);
-  TrackMesh whites, blacks;
-  whites.geometry = blacks.geometry = chkGeo;
-  whites.material = whiteMat;
-  blacks.material = blackMat;
-  const int numChecks = int(std::floor(span / 2.2));
-  for (int i = 0; i < numChecks; i++) {
-    const double zPos = -span / 2 + 1.5 + i * 2.2;
-    for (int row = 0; row < 2; row++) {
-      for (int a = 0; a < 2; a++) {
-        for (int b = 0; b < 2; b++) {
-          TrackMesh& checks = (2 * i + a + 2 * row + b) % 2 == 0 ? whites : blacks;
-          checks.instances.push_back(at(-2.2, gantryH - 2.3 + row * 1.45 + (b - 0.5) * 0.725, zPos + (a - 0.5) * 1.1));
-        }
-      }
-    }
-  }
-  for (TrackMesh* checks : {&whites, &blacks})
-    if (!checks->instances.empty()) built.meshes.push_back(std::move(*checks));
-
-  // 4 Countdown Voxel Signal Lights mounted beneath the gantry facing players (-X)
-  auto lightGeo = box(1.1f, 1.8f, 1.8f);
-  std::vector<std::shared_ptr<gfx::StandardMaterial>> countdownLights;
-  for (int i = 0; i < 4; i++) {
-    auto lMat = standard(0x333844, 0.25f, 0);
-    lMat->emissive = gfx::hexColor(0x000000);
-    lMat->emissiveIntensity = 0;
-    countdownLights.push_back(lMat);
-    addMesh(built, lightGeo, lMat, at(-2.2, gantryH - 4.6, (i - 1.5) * 3.6));
-  }
-  return countdownLights;
-}
-
 }  // namespace
 
 BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
@@ -992,8 +917,8 @@ BuiltVoxelTrack buildVoxelTrack(const DecodedTrack& track) {
   // 4. Add towering 3D Voxel Highway Support Pylons along the checkpoints
   addSupportPylons(track, built);
 
-  // 5. Add Iconic 3D Voxel Start/Finish Gantry with 4 Countdown Lights!
-  built.emissiveMaterials.countdownLights = addStartFinishGantry(track, built);
+  // 5. The start gate and its signals
+  built.startGate = buildStartGate(track, built);
   built.emissiveMaterials.dash = dashMat;
   built.emissiveMaterials.pit = pitMat;
   built.emissiveMaterials.railGlow = railGlowMat;

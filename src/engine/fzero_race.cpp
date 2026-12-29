@@ -8,9 +8,10 @@
 namespace fnero {
 namespace {
 
-// The cartridge's $01 cue plays all four signals on the SPC's own clock.
+// The cartridge's $01 cue plays all four signals on the SPC's own clock: at 0.22, 1.32, 2.45 and 3.56 s when
+// it follows the arrival jingle. GO shows 178 PAL frames after the cue.
 constexpr double COUNTDOWN_INTERVAL = 1.116;
-constexpr double GREEN_LIGHT_SECONDS = 3.44;
+constexpr double GREEN_LIGHT_SECONDS = 3.56;
 
 // Offsets from the starting line observed on the PAL opening grids.
 // Rows and columns both use the ROM machine order. Use a fixed stagger
@@ -234,7 +235,7 @@ RaceSession createRaceSession(const FZeroRomData& rom, int32_t trackIndex, int32
     if (!racer.isPlayer) session.drivers.emplace(racer.id, CpuDriver(rom, track, racer, difficulty, practice));
   }
   session.countdownFrames = static_cast<int32_t>(jsRound(tickRateHz * GREEN_LIGHT_SECONDS));
-  session.countdownPhase = 3;
+  session.countdownPhase = 4;
   return session;
 }
 

@@ -205,7 +205,7 @@ int runVenueDemo(int argc, char** argv, const char* defaultRomPath) {
       env->update(t, px, pz);
       const glm::vec3 heading(glm::dvec3(fwd.x, 0, fwd.y));
       const FogShip ship{{float(px), 0.7f, float(pz)}, {-heading.z, 0, heading.x}, heading, heading * float(speed * dt),
-                         float(speed), 1, 0.6f, 0.6f};
+                         1, 0.6f, 0.6f};
       fog.step(dt, {px, 0, pz}, {&ship, 1});
 
       lights.directional->position = {float(px + 75), 135, float(pz - 65)};

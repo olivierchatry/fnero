@@ -251,6 +251,7 @@ TEST_CASE("triggers Dash Plates on Death Wind I, Pit Recharge on Mute City I, an
 // fields.
 TEST_CASE("matches the TS engine through a long Mute City I Grand Prix") {
   RaceSession s = createRaceSession(rom(), 0, 0, GameMode::grand_prix, Difficulty::expert);
+  s.countdownFrames = 172;  // the TS engine's green light, 3.44 s at 50 Hz; ours follows the cartridge's 3.56 s
   jsdigest::JsonArray frames, prefix;
   int bumps = 0;
   for (int tick = 0; tick < 7000; tick++) {
